@@ -21,8 +21,8 @@
   <ItemGroup>
     <None Remove="overlaywindow.baml" />
     <None Remove="app.baml" />
-    <EmbeddedResource Include="overlaywindow.baml" LogicalName="overlaywindow.baml" />
-    <EmbeddedResource Include="app.baml" LogicalName="app.baml" />
+    <Resource Include="overlaywindow.baml" LogicalName="overlaywindow.baml" />
+    <Resource Include="app.baml" LogicalName="app.baml" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="Microsoft.Web.WebView2.Wpf">

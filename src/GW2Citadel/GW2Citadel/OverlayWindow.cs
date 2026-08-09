@@ -370,7 +370,7 @@ public class OverlayWindow : Window, IComponentConnector
 		if (!_contentLoaded)
 		{
 			_contentLoaded = true;
-			Uri resourceLocator = new Uri("/GW2Citadel;V0.1.53.1;component/overlaywindow.xaml", UriKind.Relative);
+			Uri resourceLocator = new Uri("/GW2Citadel;component/overlaywindow.xaml", UriKind.Relative);
 			Application.LoadComponent(this, resourceLocator);
 		}
 	}

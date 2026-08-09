@@ -17,7 +17,7 @@ public class App : Application
 		{
 			_contentLoaded = true;
 			base.StartupUri = new Uri("OverlayWindow.xaml", UriKind.Relative);
-			Uri resourceLocator = new Uri("/GW2Citadel;V0.1.53.1;component/app.xaml", UriKind.Relative);
+			Uri resourceLocator = new Uri("/GW2Citadel;component/app.xaml", UriKind.Relative);
 			Application.LoadComponent(this, resourceLocator);
 		}
 	}
