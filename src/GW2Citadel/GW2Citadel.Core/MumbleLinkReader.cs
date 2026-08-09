@@ -1,81 +1,96 @@
 using System;
+using System.Buffers.Binary;
 using System.IO;
 using System.IO.MemoryMappedFiles;
+using System.Numerics;
 
 namespace GW2Citadel.Core;
 
 public sealed class MumbleLinkReader : IDisposable
 {
-	private readonly byte[] _contextBuffer = new byte[256];
+    private const int SnapshotLength = 1364;
+    private const int ContextLengthOffset = 1104;
+    private const int ContextOffset = 1108;
+    private const int MapIdContextOffset = 28;
 
-	private MemoryMappedFile? _mapping;
+    private readonly byte[] _snapshot = new byte[SnapshotLength];
+    private MemoryMappedFile? _mapping;
+    private MemoryMappedViewAccessor? _view;
 
-	private MemoryMappedViewAccessor? _view;
+    public MumbleState TryRead()
+    {
+        try
+        {
+            EnsureOpen();
+            if (_view is null)
+            {
+                return default;
+            }
 
-	public MumbleState TryRead()
-	{
-		try
-		{
-			EnsureOpen();
-			if (_view == null)
-			{
-				return default(MumbleState);
-			}
-			uint num = _view.ReadUInt32(0L);
-			uint num2 = _view.ReadUInt32(4L);
-			if (num == 0 || num2 == 0)
-			{
-				return default(MumbleState);
-			}
-			float x = _view.ReadSingle(8L);
-			float y = _view.ReadSingle(12L);
-			float z = _view.ReadSingle(16L);
-			uint num3 = Math.Min(_view.ReadUInt32(1104L), 256u);
-			Array.Clear(_contextBuffer);
-			_view.ReadArray(1108L, _contextBuffer, 0, (int)num3);
-			int mapId = TryReadMapId(_contextBuffer, (int)num3);
-			return new MumbleState(IsConnected: true, num2, mapId, x, y, z);
-		}
-		catch (FileNotFoundException)
-		{
-			CloseMapping();
-			return default(MumbleState);
-		}
-		catch (IOException)
-		{
-			CloseMapping();
-			return default(MumbleState);
-		}
-	}
+            Array.Clear(_snapshot);
+            _view.ReadArray(0, _snapshot, 0, _snapshot.Length);
+            return ParseSnapshot(_snapshot);
+        }
+        catch (FileNotFoundException)
+        {
+            CloseMapping();
+            return default;
+        }
+        catch (IOException)
+        {
+            CloseMapping();
+            return default;
+        }
+    }
 
-	private void EnsureOpen()
-	{
-		if (_mapping == null)
-		{
-			_mapping = MemoryMappedFile.OpenExisting("MumbleLink", MemoryMappedFileRights.Read);
-			_view = _mapping.CreateViewAccessor(0L, 0L, MemoryMappedFileAccess.Read);
-		}
-	}
+    public static MumbleState ParseSnapshot(ReadOnlySpan<byte> snapshot)
+    {
+        if (snapshot.Length < SnapshotLength)
+        {
+            return default;
+        }
 
-	private static int TryReadMapId(byte[] context, int contextLength)
-	{
-		if (contextLength < 32)
-		{
-			return 0;
-		}
-		return BitConverter.ToInt32(context, 28);
-	}
+        var uiVersion = ReadUInt32(snapshot, 0);
+        var uiTick = ReadUInt32(snapshot, 4);
+        if (uiVersion == 0 || uiTick == 0)
+        {
+            return default;
+        }
 
-	private void CloseMapping()
-	{
-		_view?.Dispose();
-		_mapping?.Dispose();
-		_view = null;
-		_mapping = null;
-	}
+        var position = new Vector3(ReadSingle(snapshot, 8), ReadSingle(snapshot, 12), ReadSingle(snapshot, 16));
+        var front = new Vector3(ReadSingle(snapshot, 20), ReadSingle(snapshot, 24), ReadSingle(snapshot, 28));
+        var contextLength = Math.Min(ReadUInt32(snapshot, ContextLengthOffset), 256u);
+        var mapId = contextLength >= MapIdContextOffset + sizeof(int)
+            ? BinaryPrimitives.ReadInt32LittleEndian(snapshot.Slice(ContextOffset + MapIdContextOffset, sizeof(int)))
+            : 0;
 
-	public void Dispose()
-	{
-		CloseMapping();
-	}
+        return new MumbleState(true, uiTick, mapId, position, front);
+    }
+
+    private static uint ReadUInt32(ReadOnlySpan<byte> source, int offset) =>
+        BinaryPrimitives.ReadUInt32LittleEndian(source.Slice(offset, sizeof(uint)));
+
+    private static float ReadSingle(ReadOnlySpan<byte> source, int offset) =>
+        BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(source.Slice(offset, sizeof(float))));
+
+    private void EnsureOpen()
+    {
+        if (_mapping is not null)
+        {
+            return;
+        }
+
+        _mapping = MemoryMappedFile.OpenExisting("MumbleLink", MemoryMappedFileRights.Read);
+        _view = _mapping.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+    }
+
+    private void CloseMapping()
+    {
+        _view?.Dispose();
+        _mapping?.Dispose();
+        _view = null;
+        _mapping = null;
+    }
+
+    public void Dispose() => CloseMapping();
 }
