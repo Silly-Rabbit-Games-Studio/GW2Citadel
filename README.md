@@ -1,4 +1,6 @@
 # GW2Citadel
+
+Current test build: **0.2.0-preview.11**. This preview adds account-aware WvW world, rank, assigned team, score, and objective ownership status to the native map overlay. Live player, commander, mentor, squad, and revealed-enemy markers remain privacy-safe: GW2Citadel mirrors only icons that Guild Wars 2 visibly renders in the calibrated map area and does not infer hidden positions from the API.
 GW2Citadel is a lightweight Windows companion overlay for Guild Wars 2. It combines combat, healing, boons, navigation, maps, guides, and account tools in a compact interface designed to stay out of the game's way.
 
 GW2Citadel is an independent community project. It does not automate gameplay, control your character, or bypass Guild Wars 2 protections.
