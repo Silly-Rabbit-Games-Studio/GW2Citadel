@@ -1,0 +1,145 @@
+using System.Collections.Immutable;
+using GW2Citadel.Map;
+using GW2Citadel.MarkerMirror;
+using Xunit;
+
+namespace GW2Citadel.Tests.MarkerMirror;
+
+public sealed class MarkerPresentationTests
+{
+    private static readonly DateTimeOffset Now =
+        new(2026, 8, 9, 12, 0, 0, TimeSpan.Zero);
+
+    [Theory]
+    [InlineData(MarkerKind.Commander, "#FF36C9")]
+    [InlineData(MarkerKind.PartyAndSquad, "#28E8A2")]
+    [InlineData(MarkerKind.Mentor, "#FFC12B")]
+    [InlineData(MarkerKind.SquadMarker, "#3F78FF")]
+    public void ReadyFriendlyMarkersUseVisibleColorsAndApproximateTooltip(
+        MarkerKind kind,
+        string expectedColor)
+    {
+        MarkerMirrorSnapshot snapshot = Snapshot(
+            MarkerMirrorStatus.Ready,
+            Now,
+            new MirroredMarker(kind, new MapPoint(1200, 2400), 0.94));
+
+        VisibleMarkerPresentation presentation = VisibleMarkerPresentationPolicy.Create(
+            snapshot,
+            new VisibleMarkerSettings(Enabled: true),
+            Now);
+
+        VisibleMarkerPresentationItem item = Assert.Single(presentation.Markers);
+        Assert.Equal(expectedColor, item.ColorHex);
+        Assert.Contains("VISIBLE / APPROXIMATE", item.Tooltip, StringComparison.Ordinal);
+        Assert.Equal("READY", presentation.StatusText);
+    }
+
+    [Theory]
+    [InlineData(MarkerKind.Commander)]
+    [InlineData(MarkerKind.PartyAndSquad)]
+    [InlineData(MarkerKind.Mentor)]
+    [InlineData(MarkerKind.SquadMarker)]
+    public void MarkerKindsHiddenInSettingsProduceNoPresentationItem(MarkerKind hiddenKind)
+    {
+        MarkerMirrorSnapshot snapshot = Snapshot(
+            MarkerMirrorStatus.Ready,
+            Now,
+            new MirroredMarker(MarkerKind.Commander, new MapPoint(100, 100), 0.9),
+            new MirroredMarker(MarkerKind.PartyAndSquad, new MapPoint(200, 200), 0.9),
+            new MirroredMarker(MarkerKind.Mentor, new MapPoint(300, 300), 0.9),
+            new MirroredMarker(MarkerKind.SquadMarker, new MapPoint(400, 400), 0.9));
+        VisibleMarkerSettings settings = hiddenKind switch
+        {
+            MarkerKind.Commander => new(Enabled: true, Commanders: false),
+            MarkerKind.PartyAndSquad => new(Enabled: true, PartyAndSquad: false),
+            MarkerKind.Mentor => new(Enabled: true, Mentors: false),
+            MarkerKind.SquadMarker => new(Enabled: true, SquadMarkers: false),
+            _ => throw new ArgumentOutOfRangeException(nameof(hiddenKind))
+        };
+
+        VisibleMarkerPresentation presentation = VisibleMarkerPresentationPolicy.Create(
+            snapshot,
+            settings,
+            Now);
+
+        Assert.DoesNotContain(presentation.Markers, marker => marker.Kind == hiddenKind);
+        Assert.Equal(3, presentation.Markers.Length);
+    }
+
+    [Theory]
+    [InlineData(MarkerMirrorStatus.Calibrating, "CALIBRATING")]
+    [InlineData(MarkerMirrorStatus.Paused, "PAUSED")]
+    [InlineData(MarkerMirrorStatus.Unavailable, "UNAVAILABLE")]
+    public void NonReadySnapshotClearsPresentation(
+        MarkerMirrorStatus status,
+        string expectedStatus)
+    {
+        MarkerMirrorSnapshot snapshot = Snapshot(
+            status,
+            Now,
+            new MirroredMarker(MarkerKind.Commander, new MapPoint(100, 100), 0.9));
+
+        VisibleMarkerPresentation presentation = VisibleMarkerPresentationPolicy.Create(
+            snapshot,
+            new VisibleMarkerSettings(Enabled: true),
+            Now);
+
+        Assert.Empty(presentation.Markers);
+        Assert.Equal(expectedStatus, presentation.StatusText);
+    }
+
+    [Fact]
+    public void StaleReadySnapshotClearsPresentationAndPausesStatus()
+    {
+        MarkerMirrorSnapshot snapshot = Snapshot(
+            MarkerMirrorStatus.Ready,
+            Now.Subtract(TimeSpan.FromMilliseconds(1001)),
+            new MirroredMarker(MarkerKind.Commander, new MapPoint(100, 100), 0.9));
+
+        VisibleMarkerPresentation presentation = VisibleMarkerPresentationPolicy.Create(
+            snapshot,
+            new VisibleMarkerSettings(Enabled: true),
+            Now);
+
+        Assert.Empty(presentation.Markers);
+        Assert.Equal("PAUSED", presentation.StatusText);
+    }
+
+    [Fact]
+    public void DisabledMasterToggleClearsReadySnapshot()
+    {
+        MarkerMirrorSnapshot snapshot = Snapshot(
+            MarkerMirrorStatus.Ready,
+            Now,
+            new MirroredMarker(MarkerKind.Commander, new MapPoint(100, 100), 0.9));
+
+        VisibleMarkerPresentation presentation = VisibleMarkerPresentationPolicy.Create(
+            snapshot,
+            new VisibleMarkerSettings(),
+            Now);
+
+        Assert.Empty(presentation.Markers);
+        Assert.Equal("PAUSED", presentation.StatusText);
+    }
+
+    [Fact]
+    public void DiagnosticConfirmationNamesExactDestinationAndPrivacyBoundary()
+    {
+        const string destination = @"C:\Users\Player\AppData\Local\GW2Citadel\Diagnostics\visible-minimap.png";
+
+        string confirmation = VisibleMarkerDiagnosticPolicy.ConfirmationText(destination);
+
+        Assert.Contains(destination, confirmation, StringComparison.Ordinal);
+        Assert.Contains("No full-screen image", confirmation, StringComparison.Ordinal);
+        Assert.Contains("chat", confirmation, StringComparison.Ordinal);
+        Assert.Contains("account name", confirmation, StringComparison.Ordinal);
+        Assert.Contains("API key", confirmation, StringComparison.Ordinal);
+    }
+
+    private static MarkerMirrorSnapshot Snapshot(
+        MarkerMirrorStatus status,
+        DateTimeOffset timestamp,
+        params MirroredMarker[] markers) =>
+        new(status, timestamp, mapId: 15, markers.ToImmutableArray());
+}

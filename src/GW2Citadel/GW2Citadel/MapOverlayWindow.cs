@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Immutable;
 using System.IO;
 using System.Net.Http;
 using System.Text.Json;
@@ -10,8 +11,10 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using GW2Citadel.Core;
 using GW2Citadel.Map;
+using GW2Citadel.MarkerMirror;
 
 namespace GW2Citadel;
 
@@ -22,13 +25,21 @@ public sealed class MapOverlayWindow : Window
     private readonly Gw2MapMetadataClient _metadataClient;
     private readonly MapTileCache _tileCache;
     private readonly Canvas _mapCanvas = new() { Background = new SolidColorBrush(Color.FromRgb(14, 20, 28)), ClipToBounds = true };
+    private readonly Canvas _visibleMarkerCanvas = new() { ClipToBounds = true };
     private readonly TextBlock _status = MakeText("Waiting for Guild Wars 2 and Mumble Link...", 11, Brushes.White);
+    private readonly TextBlock _visibleMarkerStatus = MakeText("VISIBLE MARKERS: PAUSED", 9, Brushes.LightGray, FontWeights.Bold, new Thickness(7, 0, 4, 0));
     private readonly TextBlock _north = MakeCompass("N");
     private readonly TextBlock _east = MakeCompass("E");
     private readonly TextBlock _south = MakeCompass("S");
     private readonly TextBlock _west = MakeCompass("W");
     private readonly Polygon _playerArrow;
     private readonly Grid _mapLayer;
+    private readonly object _markerStateGate = new();
+    private readonly object _diagnosticTaskGate = new();
+    private readonly VisibleMarkerMirror _visibleMarkerMirror = new(new WindowsMinimapCapture());
+    private readonly CancellationTokenSource _visibleMarkerCancellation = new();
+    private readonly Task _visibleMarkerTask;
+    private Task _diagnosticTask = Task.CompletedTask;
     private CancellationTokenSource? _renderCancellation;
     private MapMetadata? _metadata;
     private int _mapId;
@@ -36,7 +47,15 @@ public sealed class MapOverlayWindow : Window
     private bool _rendering;
     private MapPoint _lastRenderedPoint = MapPoint.Invalid;
     private int _lastRenderedZoom = -1;
-    private MapControlSettings _controls = new();
+    private MapControlSettings _controls;
+    private VisibleMarkerSettings _visibleMarkerSettings;
+    private MumbleState _latestMarkerState;
+    private volatile bool _markerWindowVisible;
+    private bool _visibleMarkerStopped;
+    private VisibleMarkerPresentation _visibleMarkerPresentation = new(
+        "PAUSED",
+        ImmutableArray<VisibleMarkerPresentationItem>.Empty);
+    private MinimapViewState? _lastMarkerView;
     private MapControlsWindow? _controlsWindow;
     private readonly Button _eventsButton;
     private readonly Button _viewButton;
@@ -46,8 +65,13 @@ public sealed class MapOverlayWindow : Window
     private DateTimeOffset _dailyRefreshAfter = DateTimeOffset.MinValue;
     private bool _dailyLoading;
 
-    public MapOverlayWindow(double left, double top)
+    public MapOverlayWindow(
+        double left,
+        double top,
+        VisibleMarkerSettings? visibleMarkerSettings = null)
     {
+        _visibleMarkerSettings = visibleMarkerSettings ?? new VisibleMarkerSettings();
+        _controls = new MapControlSettings { VisibleMarkers = _visibleMarkerSettings };
         Title = "GW2Citadel Native Minimap";
         Width = 420;
         Height = 420;
@@ -83,6 +107,8 @@ public sealed class MapOverlayWindow : Window
         toolbar.Children.Add(_eventsButton);
         toolbar.Children.Add(_viewButton);
         toolbar.Children.Add(layersButton);
+        _visibleMarkerStatus.VerticalAlignment = VerticalAlignment.Center;
+        toolbar.Children.Add(_visibleMarkerStatus);
 
         _playerArrow = new Polygon
         {
@@ -96,6 +122,8 @@ public sealed class MapOverlayWindow : Window
 
         _mapLayer = new Grid();
         _mapLayer.Children.Add(_mapCanvas);
+        Panel.SetZIndex(_visibleMarkerCanvas, 1);
+        _mapLayer.Children.Add(_visibleMarkerCanvas);
         _mapLayer.Children.Add(_playerArrow);
         _mapLayer.Children.Add(_north);
         _mapLayer.Children.Add(_east);
@@ -116,6 +144,7 @@ public sealed class MapOverlayWindow : Window
             Visibility = Visibility.Collapsed,
             Child = _informationText
         };
+        Panel.SetZIndex(_informationPanel, 3);
         _mapLayer.Children.Add(_informationPanel);
 
         var root = new Grid();
@@ -139,14 +168,27 @@ public sealed class MapOverlayWindow : Window
             Child = root
         };
 
-        SizeChanged += (_, _) => PositionOverlays();
+        SizeChanged += (_, _) =>
+        {
+            PositionOverlays();
+            RenderVisibleMarkers();
+        };
         MouseWheel += (_, e) => { _zoom = Math.Clamp(_zoom + (e.Delta > 0 ? 1 : -1), 0, 7); };
         MouseLeftButtonDown += (_, e) =>
         {
             if (e.LeftButton == MouseButtonState.Pressed)
                 try { DragMove(); } catch (InvalidOperationException) { }
         };
-        IsVisibleChanged += (_, _) => { if (!IsVisible) CancelRender(); };
+        IsVisibleChanged += (_, _) =>
+        {
+            _markerWindowVisible = IsVisible;
+            if (!IsVisible)
+            {
+                CancelRender();
+                ClearVisibleMarkers("PAUSED");
+            }
+        };
+        Closing += (_, _) => StopVisibleMarkerMirror();
         Closed += (_, _) =>
         {
             CancelRender();
@@ -154,17 +196,25 @@ public sealed class MapOverlayWindow : Window
             _tiles.Dispose();
         };
         PositionOverlays();
+        _visibleMarkerTask = Task.Run(RunVisibleMarkerLoopAsync);
         _ = _tileCache.PruneAsync(200L * 1024 * 1024, CancellationToken.None);
     }
 
     public void UpdatePosition(MumbleState state, bool gameRunning)
     {
+        lock (_markerStateGate)
+        {
+            _latestMarkerState = state;
+        }
+
         if (!IsVisible) return;
         _ = RefreshInformationAsync();
         if (!state.IsConnected)
         {
             CancelRender();
             _mapCanvas.Children.Clear();
+            _lastMarkerView = null;
+            ClearVisibleMarkers("PAUSED");
             _status.Text = gameRunning ? "Guild Wars 2 detected - waiting for Mumble Link" : "Waiting for Guild Wars 2 and Mumble Link";
             return;
         }
@@ -178,9 +228,11 @@ public sealed class MapOverlayWindow : Window
                 if (_lastRenderedPoint.IsValid)
                 {
                     double scale = Math.Pow(2, _zoom - MinimapLayout.MaximumZoom);
-                    _mapCanvas.RenderTransform = new TranslateTransform(
+                    var movement = new TranslateTransform(
                         (_lastRenderedPoint.X - current.X) * scale,
                         (_lastRenderedPoint.Y - current.Y) * scale);
+                    _mapCanvas.RenderTransform = movement;
+                    _visibleMarkerCanvas.RenderTransform = movement;
                 }
                 _status.Text = StatusText(_metadata.Name, current, TyrianClock.GetPhase(DateTimeOffset.UtcNow));
                 if (!MinimapRefreshPolicy.ShouldReloadTiles(_lastRenderedPoint, current, _lastRenderedZoom, _zoom)) return;
@@ -217,6 +269,7 @@ public sealed class MapOverlayWindow : Window
             token.ThrowIfCancellationRequested();
             _mapCanvas.Children.Clear();
             _mapCanvas.RenderTransform = Transform.Identity;
+            _visibleMarkerCanvas.RenderTransform = Transform.Identity;
             foreach (var tile in images)
             {
                 var bitmap = new BitmapImage();
@@ -233,6 +286,8 @@ public sealed class MapOverlayWindow : Window
             _playerArrow.RenderTransform = new RotateTransform(view.FacingDegrees);
             _lastRenderedPoint = view.PlayerContinent;
             _lastRenderedZoom = view.Zoom;
+            _lastMarkerView = view;
+            RenderVisibleMarkers();
             _status.Text = StatusText(view.MapName, view.PlayerContinent, view.TyrianPhase);
         }
         catch (OperationCanceledException) { }
@@ -262,7 +317,7 @@ public sealed class MapOverlayWindow : Window
     public void OpenControls()
     {
         if (_controlsWindow is { IsVisible: true }) { _controlsWindow.Activate(); return; }
-        _controlsWindow = new MapControlsWindow(_controls, ApplyControls) { Owner = this };
+        _controlsWindow = new MapControlsWindow(_controls, ApplyControls, SaveDiagnosticFrameAsync) { Owner = this };
         _controlsWindow.Closed += (_, _) => _controlsWindow = null;
         _controlsWindow.Show();
     }
@@ -272,12 +327,352 @@ public sealed class MapOverlayWindow : Window
     private void ApplyControls(MapControlSettings settings)
     {
         _controls = settings;
+        Volatile.Write(ref _visibleMarkerSettings, settings.VisibleMarkers);
         _zoom = MapControlSettings.ZoomFor(settings.ViewMode);
         _eventsButton.Content = settings.EventsEnabled ? "EVENTS ON" : "EVENTS OFF";
         _viewButton.Content = settings.ViewMode == MapViewMode.Local ? "MAP: LOCAL" : "MAP: WORLD";
         _lastRenderedZoom = -1;
         _dailyRefreshAfter = DateTimeOffset.MinValue;
+        PersistVisibleMarkerSettings(settings.VisibleMarkers);
+        if (!settings.VisibleMarkers.Enabled)
+        {
+            ClearVisibleMarkers("PAUSED");
+        }
         _ = RefreshInformationAsync();
+    }
+
+    public void StopVisibleMarkerMirror()
+    {
+        if (_visibleMarkerStopped)
+        {
+            return;
+        }
+
+        _visibleMarkerStopped = true;
+        _visibleMarkerCancellation.Cancel();
+        Task diagnosticTask;
+        lock (_diagnosticTaskGate)
+        {
+            diagnosticTask = _diagnosticTask;
+        }
+
+        try
+        {
+            _visibleMarkerTask.GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        try
+        {
+            diagnosticTask.GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        _visibleMarkerMirror.Dispose();
+        _visibleMarkerCancellation.Dispose();
+    }
+
+    private async Task RunVisibleMarkerLoopAsync()
+    {
+        CancellationToken token = _visibleMarkerCancellation.Token;
+        while (!token.IsCancellationRequested)
+        {
+            try
+            {
+                MumbleState state;
+                lock (_markerStateGate)
+                {
+                    state = _latestMarkerState;
+                }
+
+                VisibleMarkerSettings settings = Volatile.Read(ref _visibleMarkerSettings);
+                VisibleMarkerSettings effectiveSettings = _markerWindowVisible
+                    ? settings
+                    : settings with { Enabled = false };
+                MarkerMirrorSnapshot snapshot = await _visibleMarkerMirror.UpdateAsync(
+                    state,
+                    effectiveSettings,
+                    token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                _ = Dispatcher.BeginInvoke(
+                    DispatcherPriority.Background,
+                    new Action(() =>
+                    {
+                        if (!_visibleMarkerStopped)
+                        {
+                            VisibleMarkerSettings currentSettings =
+                                Volatile.Read(ref _visibleMarkerSettings);
+                            if (!_markerWindowVisible)
+                            {
+                                currentSettings = currentSettings with { Enabled = false };
+                            }
+
+                            PresentVisibleMarkerSnapshot(snapshot, currentSettings);
+                        }
+                    }));
+                await Task.Delay(MinimapRefreshPolicy.PositionInterval, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception)
+            {
+                if (!token.IsCancellationRequested)
+                {
+                    _ = Dispatcher.BeginInvoke(
+                        DispatcherPriority.Background,
+                        new Action(() => ClearVisibleMarkers("UNAVAILABLE")));
+                    await Task.Delay(TimeSpan.FromMilliseconds(500), token).ConfigureAwait(false);
+                }
+            }
+        }
+    }
+
+    private void PresentVisibleMarkerSnapshot(
+        MarkerMirrorSnapshot snapshot,
+        VisibleMarkerSettings settings)
+    {
+        _visibleMarkerPresentation = VisibleMarkerPresentationPolicy.Create(
+            snapshot,
+            settings,
+            DateTimeOffset.UtcNow);
+        UpdateVisibleMarkerStatus(_visibleMarkerPresentation.StatusText);
+        RenderVisibleMarkers();
+    }
+
+    private void ClearVisibleMarkers(string status)
+    {
+        _visibleMarkerPresentation = new VisibleMarkerPresentation(
+            status,
+            ImmutableArray<VisibleMarkerPresentationItem>.Empty);
+        _visibleMarkerCanvas.Children.Clear();
+        UpdateVisibleMarkerStatus(status);
+    }
+
+    private void UpdateVisibleMarkerStatus(string status)
+    {
+        _visibleMarkerStatus.Text = $"VISIBLE MARKERS: {status}";
+        _visibleMarkerStatus.Foreground = status switch
+        {
+            "READY" => new SolidColorBrush(Color.FromRgb(92, 201, 132)),
+            "CALIBRATING" => new SolidColorBrush(Color.FromRgb(230, 185, 92)),
+            "UNAVAILABLE" => new SolidColorBrush(Color.FromRgb(217, 90, 90)),
+            _ => Brushes.LightGray
+        };
+    }
+
+    private void RenderVisibleMarkers()
+    {
+        _visibleMarkerCanvas.Children.Clear();
+        if (_visibleMarkerPresentation.StatusText != "READY" ||
+            _lastMarkerView is not { } view)
+        {
+            return;
+        }
+
+        double scale = Math.Pow(2, view.Zoom - MinimapLayout.MaximumZoom);
+        foreach (VisibleMarkerPresentationItem marker in _visibleMarkerPresentation.Markers)
+        {
+            if (!marker.Position.IsValid)
+            {
+                continue;
+            }
+
+            FrameworkElement icon = CreateVisibleMarkerIcon(marker);
+            double x = view.PlayerScreen.X + ((marker.Position.X - view.PlayerContinent.X) * scale);
+            double y = view.PlayerScreen.Y + ((marker.Position.Y - view.PlayerContinent.Y) * scale);
+            Canvas.SetLeft(icon, x - (icon.Width / 2d));
+            Canvas.SetTop(icon, y - (icon.Height / 2d));
+            _visibleMarkerCanvas.Children.Add(icon);
+        }
+    }
+
+    private static FrameworkElement CreateVisibleMarkerIcon(VisibleMarkerPresentationItem marker)
+    {
+        var fill = new SolidColorBrush((Color)ColorConverter.ConvertFromString(marker.ColorHex));
+        fill.Freeze();
+        Shape icon = marker.Kind switch
+        {
+            MarkerKind.Commander => new Polygon
+            {
+                Points = new PointCollection([
+                    new Point(7, 0), new Point(14, 7),
+                    new Point(7, 14), new Point(0, 7)])
+            },
+            MarkerKind.PartyAndSquad => new Ellipse(),
+            MarkerKind.Mentor => new Polygon
+            {
+                Points = new PointCollection([
+                    new Point(7, 0), new Point(9, 5), new Point(14, 5),
+                    new Point(10, 8), new Point(12, 14), new Point(7, 10),
+                    new Point(2, 14), new Point(4, 8), new Point(0, 5),
+                    new Point(5, 5)])
+            },
+            _ => new Rectangle()
+        };
+        icon.Width = 14;
+        icon.Height = 14;
+        icon.Fill = fill;
+        icon.Stroke = Brushes.Black;
+        icon.StrokeThickness = 1.5;
+        icon.ToolTip = marker.Tooltip;
+        return icon;
+    }
+
+    private void PersistVisibleMarkerSettings(VisibleMarkerSettings settings)
+    {
+        try
+        {
+            CitadelSettings current = SettingsStore.LoadOrCreate();
+            if (current.VisibleMarkers != settings)
+            {
+                SettingsStore.Save(current with { VisibleMarkers = settings });
+            }
+        }
+        catch (IOException)
+        {
+            _visibleMarkerStatus.ToolTip = "Visible marker settings could not be saved.";
+        }
+        catch (UnauthorizedAccessException)
+        {
+            _visibleMarkerStatus.ToolTip = "Visible marker settings could not be saved.";
+        }
+    }
+
+    private Task SaveDiagnosticFrameAsync()
+    {
+        Task task = SaveDiagnosticFrameCoreAsync();
+        lock (_diagnosticTaskGate)
+        {
+            _diagnosticTask = task;
+        }
+
+        return task;
+    }
+
+    private async Task SaveDiagnosticFrameCoreAsync()
+    {
+        if (_visibleMarkerStopped)
+        {
+            return;
+        }
+
+        string destination = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "GW2Citadel",
+            "Diagnostics",
+            $"visible-minimap-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss-fff}.png");
+        MessageBoxResult confirmation = MessageBox.Show(
+            this,
+            VisibleMarkerDiagnosticPolicy.ConfirmationText(destination),
+            "Confirm cropped minimap diagnostic",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+        if (confirmation != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        _visibleMarkerStatus.Text = "VISIBLE MARKERS: DIAGNOSTIC ARMED";
+        using var diagnosticCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+            _visibleMarkerCancellation.Token);
+        diagnosticCancellation.CancelAfter(TimeSpan.FromSeconds(10));
+        using var capture = new WindowsMinimapCapture();
+        try
+        {
+            while (true)
+            {
+                MumbleState state;
+                lock (_markerStateGate)
+                {
+                    state = _latestMarkerState;
+                }
+
+                MinimapCaptureResult result = await capture.CaptureAsync(
+                    state,
+                    diagnosticCancellation.Token).ConfigureAwait(false);
+                if (result is { Status: MinimapCaptureStatus.Captured, Frame: { } frame })
+                {
+                    SaveCroppedFrame(frame, destination);
+                    PostDiagnosticMessage(
+                        "Cropped minimap saved",
+                        $"Saved one cropped minimap frame to:{Environment.NewLine}{destination}");
+                    return;
+                }
+
+                await Task.Delay(
+                    TimeSpan.FromMilliseconds(200),
+                    diagnosticCancellation.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!_visibleMarkerCancellation.IsCancellationRequested)
+        {
+            PostDiagnosticMessage(
+                "Cropped minimap not saved",
+                "No frame was written. Focus Guild Wars 2 and try the diagnostic again.");
+        }
+        catch (IOException exception)
+        {
+            PostDiagnosticMessage("Cropped minimap not saved", exception.Message);
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            PostDiagnosticMessage("Cropped minimap not saved", exception.Message);
+        }
+        catch (Exception exception)
+        {
+            PostDiagnosticMessage("Cropped minimap not saved", exception.Message);
+        }
+    }
+
+    private static void SaveCroppedFrame(PixelFrame frame, string destination)
+    {
+        string? directory = System.IO.Path.GetDirectoryName(destination);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        int stride = checked(frame.Width * sizeof(uint));
+        uint[] pixels = frame.Pixels.ToArray();
+        BitmapSource bitmap = BitmapSource.Create(
+            frame.Width,
+            frame.Height,
+            96,
+            96,
+            PixelFormats.Bgra32,
+            null,
+            pixels,
+            stride);
+        bitmap.Freeze();
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using FileStream output = new(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        encoder.Save(output);
+    }
+
+    private void PostDiagnosticMessage(string title, string message)
+    {
+        if (_visibleMarkerStopped)
+        {
+            return;
+        }
+
+        _ = Dispatcher.BeginInvoke(
+            DispatcherPriority.Normal,
+            new Action(() =>
+            {
+                if (!_visibleMarkerStopped)
+                {
+                    MessageBox.Show(this, message, title, MessageBoxButton.OK, MessageBoxImage.Information);
+                }
+            }));
     }
 
     private async Task RefreshInformationAsync()
@@ -363,4 +758,110 @@ public sealed class MapOverlayWindow : Window
         Margin = margin ?? new Thickness(0),
         IsHitTestVisible = false
     };
+}
+
+public readonly record struct VisibleMarkerPresentationItem(
+    MarkerKind Kind,
+    MapPoint Position,
+    string ColorHex,
+    string Tooltip);
+
+public sealed record VisibleMarkerPresentation(
+    string StatusText,
+    ImmutableArray<VisibleMarkerPresentationItem> Markers);
+
+public static class VisibleMarkerPresentationPolicy
+{
+    private static readonly TimeSpan MaximumSnapshotAge = TimeSpan.FromSeconds(1);
+
+    public static VisibleMarkerPresentation Create(
+        MarkerMirrorSnapshot snapshot,
+        VisibleMarkerSettings settings,
+        DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(settings);
+
+        if (!settings.Enabled)
+        {
+            return Empty(MarkerMirrorStatus.Paused);
+        }
+
+        if (snapshot.Status != MarkerMirrorStatus.Ready)
+        {
+            return Empty(snapshot.Status);
+        }
+
+        if (now >= snapshot.Timestamp && now - snapshot.Timestamp > MaximumSnapshotAge)
+        {
+            return Empty(MarkerMirrorStatus.Paused);
+        }
+
+        var markers = ImmutableArray.CreateBuilder<VisibleMarkerPresentationItem>();
+        foreach (MirroredMarker marker in snapshot.Markers)
+        {
+            if (!IsEnabled(marker.Kind, settings))
+            {
+                continue;
+            }
+
+            markers.Add(new VisibleMarkerPresentationItem(
+                marker.Kind,
+                marker.Position,
+                ColorFor(marker.Kind),
+                $"{LabelFor(marker.Kind)} - VISIBLE / APPROXIMATE"));
+        }
+
+        return new VisibleMarkerPresentation("READY", markers.ToImmutable());
+    }
+
+    private static VisibleMarkerPresentation Empty(MarkerMirrorStatus status) =>
+        new(StatusFor(status), ImmutableArray<VisibleMarkerPresentationItem>.Empty);
+
+    private static bool IsEnabled(MarkerKind kind, VisibleMarkerSettings settings) => kind switch
+    {
+        MarkerKind.Commander => settings.Commanders,
+        MarkerKind.PartyAndSquad => settings.PartyAndSquad,
+        MarkerKind.Mentor => settings.Mentors,
+        MarkerKind.SquadMarker => settings.SquadMarkers,
+        _ => false
+    };
+
+    private static string ColorFor(MarkerKind kind) => kind switch
+    {
+        MarkerKind.Commander => "#FF36C9",
+        MarkerKind.PartyAndSquad => "#28E8A2",
+        MarkerKind.Mentor => "#FFC12B",
+        MarkerKind.SquadMarker => "#3F78FF",
+        _ => "#5CC984"
+    };
+
+    private static string LabelFor(MarkerKind kind) => kind switch
+    {
+        MarkerKind.Commander => "Commander tag",
+        MarkerKind.PartyAndSquad => "Party / squad member",
+        MarkerKind.Mentor => "Mentor tag",
+        MarkerKind.SquadMarker => "Squad map marker",
+        _ => "Friendly marker"
+    };
+
+    private static string StatusFor(MarkerMirrorStatus status) => status switch
+    {
+        MarkerMirrorStatus.Ready => "READY",
+        MarkerMirrorStatus.Calibrating => "CALIBRATING",
+        MarkerMirrorStatus.Paused => "PAUSED",
+        _ => "UNAVAILABLE"
+    };
+}
+
+public static class VisibleMarkerDiagnosticPolicy
+{
+    public static string ConfirmationText(string destination)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        return $"Save one cropped Guild Wars 2 minimap frame?{Environment.NewLine}{Environment.NewLine}" +
+            $"Exact destination:{Environment.NewLine}{destination}{Environment.NewLine}{Environment.NewLine}" +
+            "No full-screen image, chat, account name, or API key is collected. " +
+            "After choosing Yes, focus Guild Wars 2 within 10 seconds so the cropped minimap can be captured.";
+    }
 }

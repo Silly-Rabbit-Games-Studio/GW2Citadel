@@ -57,8 +57,8 @@ public class OverlayWindow : Window, IComponentConnector
 
 	private async void OnLoaded(object sender, RoutedEventArgs e)
 	{
-		SettingsStore.LoadOrCreate();
-		_map = new MapOverlayWindow(24.0, 100.0);
+		CitadelSettings settings = SettingsStore.LoadOrCreate();
+		_map = new MapOverlayWindow(24.0, 100.0, settings.VisibleMarkers);
 		_statistics = new StatisticsWindow(340.0, 100.0);
 		_bridge.ConnectionChanged += delegate(bool connected, string message)
 		{
@@ -357,6 +357,10 @@ public class OverlayWindow : Window, IComponentConnector
 	private void OnClosing(object? sender, CancelEventArgs e)
 	{
 		_shutdown.Cancel();
+		if (_map != null)
+		{
+			_map.StopVisibleMarkerMirror();
+		}
 		_mumble.Dispose();
 		_bridge.Dispose();
 		_healingProvider.Dispose();
