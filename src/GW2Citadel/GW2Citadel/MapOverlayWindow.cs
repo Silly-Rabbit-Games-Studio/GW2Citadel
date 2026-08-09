@@ -63,8 +63,13 @@ public sealed class MapOverlayWindow : Window
     private readonly Border _informationPanel;
     private readonly TextBlock _informationText = MakeText(string.Empty, 11, Brushes.White);
     private readonly WizardVaultDailyClient _dailyClient;
+    private readonly WvwApiClient _wvwClient;
     private DateTimeOffset _dailyRefreshAfter = DateTimeOffset.MinValue;
     private bool _dailyLoading;
+    private DateTimeOffset _wvwRefreshAfter = DateTimeOffset.MinValue;
+    private bool _wvwLoading;
+    private WvwAccountContext? _wvwAccount;
+    private CompetitiveMapState? _competitiveState;
 
     public MapOverlayWindow(
         double left,
@@ -91,6 +96,7 @@ public sealed class MapOverlayWindow : Window
 
         _metadataClient = new Gw2MapMetadataClient(_api);
         _dailyClient = new WizardVaultDailyClient(_api);
+        _wvwClient = new WvwApiClient(_api);
         string cacheRoot = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GW2Citadel", "MapCache");
         _tileCache = new MapTileCache(_tiles, cacheRoot);
 
@@ -831,15 +837,70 @@ public sealed class MapOverlayWindow : Window
 
     private async Task RefreshInformationAsync()
     {
-        if (!_controls.EventsEnabled && !_controls.DailiesEnabled)
+        bool isWvw = _metadata is not null && MapModeClassifier.Classify(_metadata) == MapMode.Wvw;
+        if (!isWvw && _competitiveState is not null)
+        {
+            _competitiveState = null;
+            _wvwAccount = null;
+            _wvwRefreshAfter = DateTimeOffset.MinValue;
+            ApplyCompetitiveTeamAppearance(CompetitiveTeam.None);
+        }
+        if (!_controls.EventsEnabled && !_controls.DailiesEnabled && !isWvw)
         {
             _informationPanel.Visibility = Visibility.Collapsed;
             return;
         }
 
         var lines = new System.Collections.Generic.List<string>();
+        if (isWvw)
+        {
+            string? key = CredentialStore.Load();
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                lines.Add("WORLD VS. WORLD");
+                lines.Add("Add your Guild Wars 2 API key under API & Tools to show world, rank, match, scores, and objectives.");
+            }
+            else if (_wvwLoading)
+            {
+                lines.Add("WORLD VS. WORLD");
+                lines.Add("Loading official match status...");
+            }
+            else if (DateTimeOffset.UtcNow >= _wvwRefreshAfter)
+            {
+                _wvwLoading = true;
+                _informationText.Text = string.Join(Environment.NewLine, lines);
+                _informationPanel.Visibility = Visibility.Visible;
+                try
+                {
+                    _wvwAccount = await _wvwClient.LoadAccountContextAsync(key, CancellationToken.None);
+                    _competitiveState = await _wvwClient.LoadMatchAsync(_wvwAccount, CancellationToken.None);
+                    ApplyCompetitiveTeamAppearance(_competitiveState.AssignedTeam);
+                    lines.AddRange(WvwStatusFormatter.Format(_wvwAccount, _competitiveState));
+                    _wvwRefreshAfter = DateTimeOffset.UtcNow.AddSeconds(20);
+                }
+                catch (HttpRequestException)
+                {
+                    lines.Add("WORLD VS. WORLD");
+                    lines.Add("Official match status is temporarily unavailable. Existing map data remains unchanged.");
+                    _wvwRefreshAfter = DateTimeOffset.UtcNow.AddSeconds(20);
+                }
+                catch (JsonException)
+                {
+                    lines.Add("WORLD VS. WORLD");
+                    lines.Add("ArenaNet returned match data this preview could not read.");
+                    _wvwRefreshAfter = DateTimeOffset.UtcNow.AddSeconds(20);
+                }
+                finally { _wvwLoading = false; }
+            }
+            else if (_wvwAccount is not null && _competitiveState is not null)
+            {
+                lines.AddRange(WvwStatusFormatter.Format(_wvwAccount, _competitiveState));
+            }
+        }
+
         if (_controls.EventsEnabled)
         {
+            if (lines.Count > 0) lines.Add(string.Empty);
             lines.Add("EVENTS");
             lines.Add("Reviewed schedule entries will appear here. Live PvE instance state is not available from the public API.");
         }
@@ -893,6 +954,20 @@ public sealed class MapOverlayWindow : Window
 
         _informationText.Text = string.Join(Environment.NewLine, lines);
         _informationPanel.Visibility = Visibility.Visible;
+    }
+
+    private void ApplyCompetitiveTeamAppearance(CompetitiveTeam team)
+    {
+        _playerArrow.Fill = new SolidColorBrush(team switch
+        {
+            CompetitiveTeam.Red => Color.FromRgb(232, 70, 70),
+            CompetitiveTeam.Green => Color.FromRgb(64, 214, 129),
+            CompetitiveTeam.Blue => Color.FromRgb(74, 145, 255),
+            _ => Color.FromRgb(92, 201, 132)
+        });
+        _playerArrow.ToolTip = team == CompetitiveTeam.None
+            ? "Your current position"
+            : $"Your current position - {WvwStatusFormatter.TeamName(team)} team";
     }
 
     private string StatusText(string mapName, MapPoint point, string phase)
