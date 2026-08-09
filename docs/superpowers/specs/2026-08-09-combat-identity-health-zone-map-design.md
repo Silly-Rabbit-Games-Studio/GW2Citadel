@@ -1,0 +1,195 @@
+# GW2Citadel Combat Identity, Health, and Current Zone Map Design
+
+## Goal
+
+Create a reversible GW2Citadel patch that corrects combat identity labels, separates NPCs and WvW siege, identifies actors attacking the local player, displays provider-supplied NPC health, and adds a low-resource top-down map for the current zone.
+
+The patch must remain informational. It must not read undocumented game memory, inspect packets, automate input, reveal hidden actors, or estimate values that are not supplied by an approved data source.
+
+## Scope
+
+The patch includes:
+
+- hostile, friendly, NPC, pet/summon, and siege classification;
+- friendly party, squad, and guild names when provided by arcDPS or another supported provider;
+- an `Attacking You` indicator derived from incoming damage events;
+- NPC and siege health fields when arcDPS supplies health state changes;
+- a current-zone top-down map driven by Mumble Link and official Guild Wars 2 map data;
+- a reversible patcher with backup, checksum validation, and restore support.
+
+The patch does not claim to expose another actor's selected target. It does not manufacture NPC health or coordinates.
+
+## Data Sources and Trust Boundaries
+
+### arcDPS bridge events
+
+Use documented combat and agent information for:
+
+- actor IDs and instance IDs;
+- character or NPC names;
+- professions and elite specializations;
+- team relationships;
+- damage direction and amount;
+- master-instance ownership for pets and summons;
+- max-health and health-percentage state changes when present;
+- WvW siege identification from the actor name and supported agent metadata.
+
+An incoming damaging event from actor A to the local player sets A's `Attacking You` state. This means the actor damaged the player recently; it does not mean the actor is still selecting the player.
+
+### Mumble Link
+
+Use Mumble Link for:
+
+- current map ID;
+- local character world position;
+- local character facing direction;
+- map changes.
+
+Mumble Link supplies only the local player's reliable live position. Party or squad markers are shown only if a supported provider explicitly supplies legitimate coordinates.
+
+### Official Guild Wars 2 API and map tiles
+
+Use official public endpoints for continent floors, map boundaries, waypoints, vistas, points of interest, hearts, hero challenges, sectors, and other public map metadata. Active events are shown only where the official API supplies current data. Map resources are cached locally with bounded storage and expiration.
+
+## Identity Classification
+
+Normalize unusable names before adding or updating rows. The values `Area`, `0`, empty text, and whitespace are placeholders rather than player names.
+
+Classification order:
+
+1. Local player: retain the supplied character name; otherwise display `Player`.
+2. Friendly player: retain the supplied character name. If unavailable, display `Ally`.
+3. Hostile player: always display `Enemy`; do not reveal a name that the game/provider intentionally withholds.
+4. Owned pet or summon: use its supplied name when available and classify it as `NPC Pet/Summon - <owner profession>`.
+5. WvW siege: use the supplied siege name and classify it as `WvW Siege`.
+6. Ordinary NPC: use the supplied NPC name; otherwise display `NPC/Creature`.
+
+Team classification must update previously accumulated combat, healing, and boon rows when the local team becomes known after earlier agent events.
+
+## Statistics Tables
+
+### Combat
+
+Columns:
+
+- Player
+- Profession
+- Target
+- Attacking You
+- Damage
+- DPS
+
+Friendly names are preserved. Hostile players are displayed as `Enemy`. NPC and siege targets use their valid provider-supplied names.
+
+### Healing and Boons
+
+Healing and boon recipients use the same identity resolver as combat. This prevents contradictory labels between tabs and allows named friendly recipients to remain visible.
+
+### NPCs and Siege
+
+Columns:
+
+- Name
+- Target
+- Type
+- Maximum HP
+- Current HP
+- HP Lost
+- HP %
+- Damage Taken
+
+Health is updated only from supported max-health and health-percentage events. If either value required for a calculation is unavailable, the affected field displays `Unknown`. Values are never inferred from damage totals because barriers, healing, invulnerability, and overkill make that inaccurate.
+
+Siege uses the same health model but appears in its own tab. An actor classified as siege must not also appear in the ordinary NPC table.
+
+## Attacking You State
+
+The parser records the local player's agent and instance IDs. When a hostile or NPC source causes positive incoming damage to that agent, its `Attacking You` value becomes `Yes` and stores the latest event time. The indicator returns to `No` after five seconds without another qualifying incoming hit or when the encounter resets.
+
+Healing, boon, state-change, activation, and zero-damage events do not set this state.
+
+## Current Zone Map
+
+The map is a separate `MAP` view available from the main navigation area.
+
+Features:
+
+- automatically load the current map from the Mumble Link map ID;
+- render official top-down map tiles and public map metadata;
+- show the local player with a facing-direction marker;
+- pan, zoom, center on player, and filter marker categories;
+- show official waypoints, vistas, points of interest, hearts, hero challenges, and sector labels;
+- show active event markers only when provided by an official endpoint;
+- show NPC or party markers only when a supported provider supplies valid coordinates;
+- switch safely between PvE, PvP, and WvW maps;
+- stop position refresh while Guild Wars 2 is closed or Mumble Link is stale.
+
+The position overlay should update smoothly but no faster than necessary. Map metadata and tiles use local caching. Network refresh and rendering pause when the map window is hidden.
+
+## Components
+
+### ActorIdentityResolver
+
+Owns agent registration, team resolution, placeholder normalization, friendly-name preservation, hostile anonymization, pet ownership, and actor type.
+
+### CombatStateTracker
+
+Owns accumulated damage, healing, boons, incoming attack state, target relationships derived from combat events, encounter time, and reset behavior.
+
+### HealthStateTracker
+
+Owns provider-supplied maximum health and health percentage per NPC or siege agent. It produces optional maximum, current, lost, and percentage values for rows.
+
+### SiegeClassifier
+
+Owns the supported WvW siege-name catalog and prevents siege actors from being duplicated in the NPC collection.
+
+### CurrentZoneMapService
+
+Combines Mumble Link map state, coordinate conversion, official map metadata, tile caching, event refresh, and marker filtering. It exposes display-ready state without coupling network requests to the WPF window.
+
+### Patch Installer
+
+Closes or refuses to run while GW2Citadel is active, validates the target version, creates a timestamped backup, validates patch hashes, installs atomically, verifies the result, and supports restoration. It never downloads executable code from an editable or user-supplied URL.
+
+## Error Handling
+
+- Invalid or incomplete agent data is ignored without crashing the event loop.
+- Placeholder names are normalized through one shared resolver.
+- Missing health data displays `Unknown`.
+- Missing or stale Mumble Link pauses live positioning and shows a clear status.
+- API and tile failures retain cached data and show a non-blocking offline status.
+- Unsupported map coordinate transforms hide the player marker instead of placing it incorrectly.
+- The patcher stops before changing files if GW2Citadel is running, the expected original version is absent, or any checksum fails.
+
+## Testing
+
+Automated tests must cover:
+
+- `Area`, `0`, blank, and whitespace hostile names becoming `Enemy`;
+- friendly names remaining unchanged;
+- friendly fallback becoming `Ally` only when no name is supplied;
+- hostile names being anonymized in PvP and WvW;
+- party, squad, and guild recipients sharing the same identity across combat, healing, and boons;
+- pets and summons resolving to their owner profession;
+- ordinary NPCs and WvW siege appearing in only their correct table;
+- incoming hostile damage setting `Attacking You` and timeout/reset clearing it;
+- outgoing damage not setting `Attacking You`;
+- maximum-health and health-percentage events producing correct maximum, current, lost, and percentage values;
+- absent health data producing `Unknown`;
+- map ID changes loading the correct zone;
+- coordinate conversion and player-facing marker behavior;
+- stale Mumble Link and API failures degrading safely;
+- patch install, checksum verification, backup, and restoration.
+
+Final validation includes a packaged Windows build and manual in-game checks in PvE, PvP, and WvW. Provider limitations must be stated in release notes.
+
+## Release Outcome
+
+Publish the patch as a new GW2Citadel patch release with:
+
+- the updated client package;
+- a standalone reversible patcher;
+- SHA-256 checksums;
+- release notes describing supported and unavailable data;
+- source-level patch details and third-party notices where required.
