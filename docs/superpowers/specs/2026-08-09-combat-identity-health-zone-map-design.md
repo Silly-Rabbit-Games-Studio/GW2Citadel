@@ -114,6 +114,9 @@ The map is a separate `MAP` view available from the main navigation area.
 
 Features:
 
+- open at a compact default size of 420 by 420 pixels;
+- remain movable and resizable from a 280 by 280 compact minimum to a 700 by 700 expanded maximum;
+- prioritize the map surface, with controls collapsed into a narrow edge or bottom strip;
 - automatically load the current map from the Mumble Link map ID;
 - render official top-down map tiles and public map metadata;
 - show the local player with a facing-direction marker;
@@ -122,9 +125,13 @@ Features:
 - show active event markers only when provided by an official endpoint;
 - show NPC or party markers only when a supported provider supplies valid coordinates;
 - switch safely between PvE, PvP, and WvW maps;
+- render WvW territory boundaries and objective ownership colors when official WvW data supplies them;
+- render WvW camps, towers, keeps, castles, ruins, and supported siege markers with compact scalable icons;
+- keep objective labels and icons legible as the window is reduced in size;
+- show Tyrian game time, the current Dawn, Day, Dusk, or Night phase, cycle progress, and time remaining until the next phase in the bottom status strip;
 - stop position refresh while Guild Wars 2 is closed or Mumble Link is stale.
 
-The position overlay should update smoothly but no faster than necessary. Map metadata and tiles use local caching. Network refresh and rendering pause when the map window is hidden.
+The Tyrian clock is calculated locally from the published game cycle and does not display the computer's local time. The position overlay should update smoothly but no faster than necessary. Map metadata and tiles use local caching. Network refresh and rendering pause when the map window is hidden.
 
 ## Components
 
@@ -179,6 +186,9 @@ Automated tests must cover:
 - absent health data producing `Unknown`;
 - map ID changes loading the correct zone;
 - coordinate conversion and player-facing marker behavior;
+- compact, default, and expanded map sizes preserving readable controls and markers;
+- WvW objective boundaries and ownership colors matching supplied official data;
+- Tyrian time and phase transitions, including the time remaining until the next phase;
 - stale Mumble Link and API failures degrading safely;
 - patch install, checksum verification, backup, and restoration.
 
