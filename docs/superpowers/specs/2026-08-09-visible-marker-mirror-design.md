@@ -27,6 +27,12 @@ The mirror pauses instead of guessing when Guild Wars 2 is minimized, the minima
 
 ## Architecture
 
+### Integration boundary
+
+The marker mirror runs in the external GW2Citadel client, never inside an ArcDPS DLL. The existing ArcDPS bridge remains responsible only for supported combat-data transport. This separation ensures that capture or recognition failure cannot run on Guild Wars 2's rendering thread or cause the game to exit.
+
+The implementation updates the main client, Mumble context parser, map renderer, settings, installer, self-repair checks, updater manifest, release documentation, and diagnostic status. The bridge package and protocol receive compatibility tests and version checks. Bridge source changes are made only if those tests identify a concrete compatibility defect; unrelated bridge behavior is not changed.
+
 ### Minimap capture
 
 A Windows-only capture component reads pixels from the Guild Wars 2 window without injecting into the game. Capture is restricted to the detected minimap rectangle. Frames are processed at a low configurable rate, initially 5 frames per second, to limit CPU and GPU use.
@@ -85,3 +91,5 @@ Manual preview testing verifies that every mirrored marker was already visible o
 ## Release boundary
 
 The feature ships first as an opt-in Windows preview. It will not be labeled final until false-positive testing passes across supported UI scales and ArenaNet has not introduced a conflicting policy or client change. GW2Citadel documentation will state that ArenaNet does not approve or endorse third-party programs and use remains at the account owner's risk.
+
+The preview package includes compatible bridge and provider files, the updated self-repair tool, signed-file hashes, and a manifest that prevents arbitrary download URL substitution. Packaging validation confirms that the client still starts and exits safely when the bridge is missing, outdated, connected, disconnected, or unloading with Guild Wars 2.
