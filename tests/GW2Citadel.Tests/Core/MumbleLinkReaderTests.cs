@@ -6,6 +6,20 @@ namespace GW2Citadel.Tests.Core;
 
 public sealed class MumbleLinkReaderTests
 {
+    private const int SnapshotLength = 1364;
+    private const int ContextLengthOffset = 1104;
+    private const int ContextOffset = 1108;
+    private const int UiStateContextOffset = 48;
+    private const int CompassWidthContextOffset = 52;
+    private const int CompassHeightContextOffset = 54;
+    private const int CompassRotationContextOffset = 56;
+    private const int PlayerContinentXContextOffset = 60;
+    private const int PlayerContinentYContextOffset = 64;
+    private const int MapCenterXContextOffset = 68;
+    private const int MapCenterYContextOffset = 72;
+    private const int MapScaleContextOffset = 76;
+    private const int ProcessIdContextOffset = 80;
+
     [Fact]
     public void ParseSnapshotReadsPositionFacingTickAndMap()
     {
@@ -37,25 +51,68 @@ public sealed class MumbleLinkReaderTests
     [Fact]
     public void ParseSnapshotReadsCompassContext()
     {
-        var snapshot = new byte[1364];
+        var snapshot = new byte[SnapshotLength];
         WriteUInt32(snapshot, 0, 2);
         WriteUInt32(snapshot, 4, 99);
-        WriteUInt32(snapshot, 1104, 84);
-        WriteUInt32(snapshot, 1108 + 48, 4);
-        WriteUInt16(snapshot, 1108 + 52, 300);
-        WriteUInt16(snapshot, 1108 + 54, 250);
-        WriteSingle(snapshot, 1108 + 56, 1.25f);
-        WriteSingle(snapshot, 1108 + 68, 204489f);
-        WriteUInt32(snapshot, 1108 + 80, 42);
+        WriteUInt32(snapshot, ContextLengthOffset, 84);
+        WriteUInt32(snapshot, ContextOffset + UiStateContextOffset, 20);
+        WriteUInt16(snapshot, ContextOffset + CompassWidthContextOffset, 300);
+        WriteUInt16(snapshot, ContextOffset + CompassHeightContextOffset, 250);
+        WriteSingle(snapshot, ContextOffset + CompassRotationContextOffset, 1.25f);
+        WriteSingle(snapshot, ContextOffset + PlayerContinentXContextOffset, 123.5f);
+        WriteSingle(snapshot, ContextOffset + PlayerContinentYContextOffset, -45.25f);
+        WriteSingle(snapshot, ContextOffset + MapCenterXContextOffset, 204489f);
+        WriteSingle(snapshot, ContextOffset + MapCenterYContextOffset, 98765f);
+        WriteSingle(snapshot, ContextOffset + MapScaleContextOffset, 1.5f);
+        WriteUInt32(snapshot, ContextOffset + ProcessIdContextOffset, 42);
 
         MumbleState state = MumbleLinkReader.ParseSnapshot(snapshot);
 
         Assert.Equal((ushort)300, state.CompassWidth);
         Assert.Equal((ushort)250, state.CompassHeight);
         Assert.Equal(1.25f, state.CompassRotation);
+        Assert.Equal(123.5f, state.PlayerContinentX);
+        Assert.Equal(-45.25f, state.PlayerContinentY);
         Assert.Equal(204489f, state.MapCenterX);
+        Assert.Equal(98765f, state.MapCenterY);
+        Assert.Equal(1.5f, state.MapScale);
         Assert.Equal(42u, state.ProcessId);
         Assert.True(state.IsCompassTopRight);
+        Assert.True(state.GameHasFocus);
+    }
+
+    [Fact]
+    public void ParseSnapshotLeavesCompassContextAtDefaultsWhenContextIs83Bytes()
+    {
+        var snapshot = new byte[SnapshotLength];
+        WriteUInt32(snapshot, 0, 2);
+        WriteUInt32(snapshot, 4, 99);
+        WriteUInt32(snapshot, ContextLengthOffset, 83);
+        WriteUInt32(snapshot, ContextOffset + UiStateContextOffset, 20);
+        WriteUInt16(snapshot, ContextOffset + CompassWidthContextOffset, 300);
+        WriteUInt16(snapshot, ContextOffset + CompassHeightContextOffset, 250);
+        WriteSingle(snapshot, ContextOffset + CompassRotationContextOffset, 1.25f);
+        WriteSingle(snapshot, ContextOffset + PlayerContinentXContextOffset, 123.5f);
+        WriteSingle(snapshot, ContextOffset + PlayerContinentYContextOffset, -45.25f);
+        WriteSingle(snapshot, ContextOffset + MapCenterXContextOffset, 204489f);
+        WriteSingle(snapshot, ContextOffset + MapCenterYContextOffset, 98765f);
+        WriteSingle(snapshot, ContextOffset + MapScaleContextOffset, 1.5f);
+        WriteUInt32(snapshot, ContextOffset + ProcessIdContextOffset, 42);
+
+        MumbleState state = MumbleLinkReader.ParseSnapshot(snapshot);
+
+        Assert.Equal(0u, state.UiState);
+        Assert.Equal((ushort)0, state.CompassWidth);
+        Assert.Equal((ushort)0, state.CompassHeight);
+        Assert.Equal(0f, state.CompassRotation);
+        Assert.Equal(0f, state.PlayerContinentX);
+        Assert.Equal(0f, state.PlayerContinentY);
+        Assert.Equal(0f, state.MapCenterX);
+        Assert.Equal(0f, state.MapCenterY);
+        Assert.Equal(0f, state.MapScale);
+        Assert.Equal(0u, state.ProcessId);
+        Assert.False(state.IsCompassTopRight);
+        Assert.False(state.GameHasFocus);
     }
 
     [Fact]
