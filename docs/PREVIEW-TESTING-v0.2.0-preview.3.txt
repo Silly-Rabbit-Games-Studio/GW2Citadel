@@ -1,0 +1,15 @@
+GW2Citadel Complete Edition v0.2.0-preview.3
+
+This is a Windows preview build for testing.
+
+Map test:
+1. Start Guild Wars 2, then start GW2Citadel.exe.
+2. Open MAP from the Citadel menu.
+3. Use MAP: LOCAL / MAP: WORLD to switch the same map view.
+4. Choose LAYERS and enable DAILIES. Add an ArenaNet API key under API & Tools if prompted.
+5. The key needs account and progression permissions for Wizard's Vault dailies.
+6. Enable EVENTS to see the event layer status. Reviewed schedule entries are not yet bundled; Citadel does not invent live PvE event state.
+
+The player arrow refreshes every 100 ms. Map tiles are cached and only reload after meaningful movement or zoom changes to keep CPU and network use low.
+
+Report preview problems in the GW2Citadel bug-reports forum with the map name and what you were doing.
