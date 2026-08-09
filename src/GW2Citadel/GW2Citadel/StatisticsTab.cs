@@ -6,5 +6,6 @@ public enum StatisticsTab
 	Healing,
 	Boons,
 	Npcs,
-	Siege
+	Siege,
+	RealTime
 }

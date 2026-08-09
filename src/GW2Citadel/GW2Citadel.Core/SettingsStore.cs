@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using GW2Citadel.Statistics;
 
 namespace GW2Citadel.Core;
 
@@ -21,7 +22,10 @@ public static class SettingsStore
 		EnsureSettingsDirectory(path);
 		if (File.Exists(path))
 		{
-			return JsonSerializer.Deserialize<CitadelSettings>(File.ReadAllText(path), JsonOptions) ?? new CitadelSettings();
+			CitadelSettings settings = JsonSerializer.Deserialize<CitadelSettings>(File.ReadAllText(path), JsonOptions) ?? new CitadelSettings();
+			return Enum.IsDefined(settings.ColumnDetail)
+				? settings
+				: settings with { ColumnDetail = ColumnDetailLevel.Essential };
 		}
 		CitadelSettings citadelSettings = new CitadelSettings();
 		Save(citadelSettings, path);
