@@ -1,6 +1,8 @@
 # GW2Citadel
 
 Current test build: **0.2.0-preview.13**. This preview moves the WvW, events, and dailies information card beneath the map so it never covers tiles or markers. It resolves the active World Restructuring team from the account WvW assignment instead of using the legacy home world to choose a matchup. The legacy home world remains visible for community identity. It also shows WvW rank, assigned color, score, and objective ownership. Live player, commander, mentor, squad, and revealed-enemy markers remain privacy-safe: GW2Citadel mirrors only icons that Guild Wars 2 visibly renders in the calibrated map area and does not infer hidden positions from the API.
+
+> **Map preview notice:** The native map and visible-marker features are still being actively developed and calibrated. Some squad, commander, mentor, team, or revealed-enemy icons may be missing or approximate depending on Guild Wars 2 UI scale, resolution, map mode, and whether the game itself currently displays the icon. Please report reproducible examples; do not rely on this preview as a complete tactical map.
 GW2Citadel is a lightweight Windows companion overlay for Guild Wars 2. It combines combat, healing, boons, navigation, maps, guides, and account tools in a compact interface designed to stay out of the game's way.
 
 GW2Citadel is an independent community project. It does not automate gameplay, control your character, or bypass Guild Wars 2 protections.
