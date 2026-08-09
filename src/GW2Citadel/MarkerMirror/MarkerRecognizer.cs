@@ -14,8 +14,6 @@ public sealed class MarkerRecognizer
     private const double MinimumConfidence = 0.86;
     private const double MinimumSaturation = 0.55;
     private const double MinimumValue = 0.70;
-    private const double MinimumNeutralValue = 0.90;
-    private const double MaximumNeutralSaturation = 0.15;
 
     public IReadOnlyList<RecognizedMarker> Recognize(
         PixelFrame frame,
@@ -99,7 +97,7 @@ public sealed class MarkerRecognizer
             ref best,
             MarkerKind.Commander,
             settings.Commanders,
-            ShapeScore(component.Area, width, height, fill, 25, 80, 7, 13, 9, 4, 0.51, 0.20, 0.38, 0.66));
+            CommanderShapeScore(component, width, height, fill));
         Consider(
             ref best,
             MarkerKind.PartyAndSquad,
@@ -182,6 +180,41 @@ public sealed class MarkerRecognizer
         return (0.4 * spanScore) + (0.25 * aspectScore) + (0.35 * fillScore);
     }
 
+    private static double CommanderShapeScore(
+        MarkerComponent component,
+        int width,
+        int height,
+        double fill)
+    {
+        double baseScore = ShapeScore(
+            component.Area,
+            width,
+            height,
+            fill,
+            25,
+            80,
+            7,
+            13,
+            9,
+            4,
+            0.51,
+            0.20,
+            0.38,
+            0.66);
+        if (baseScore < 0)
+        {
+            return -1;
+        }
+
+        double continuity = Math.Clamp(
+            component.OrthogonalAdjacencies / (double)component.Area,
+            0,
+            1);
+        return continuity < 0.75
+            ? -1
+            : (0.6 * baseScore) + (0.4 * continuity);
+    }
+
     private static MarkerComponent MeasureComponent(
         int width,
         int height,
@@ -203,6 +236,7 @@ public sealed class MarkerRecognizer
             seed / width,
             0,
             0,
+            0,
             0);
 
         while (head < tail)
@@ -210,7 +244,18 @@ public sealed class MarkerRecognizer
             int index = queue[head++];
             int x = index % width;
             int y = index / width;
-            component = component.Add(x, y, colorScores[index]);
+            int orthogonalAdjacencies = 0;
+            if (x > 0 && candidates[index - 1])
+            {
+                orthogonalAdjacencies++;
+            }
+
+            if (y > 0 && candidates[index - width])
+            {
+                orthogonalAdjacencies++;
+            }
+
+            component = component.Add(x, y, colorScores[index], orthogonalAdjacencies);
 
             for (int deltaY = -1; deltaY <= 1; deltaY++)
             {
@@ -246,24 +291,13 @@ public sealed class MarkerRecognizer
         bool hueInMarkerBand = color.Hue <= 70 ||
             (color.Hue >= 100 && color.Hue <= 245) ||
             color.Hue >= 270;
-        bool saturatedMarker = hueInMarkerBand &&
+        return hueInMarkerBand &&
             color.Saturation >= MinimumSaturation &&
             color.Value >= MinimumValue;
-        bool brightNeutralMarker = color.Saturation <= MaximumNeutralSaturation &&
-            color.Value >= MinimumNeutralValue;
-        return saturatedMarker || brightNeutralMarker;
     }
 
     private static double ColorScore(HsvColor color)
     {
-        if (color.Saturation <= MaximumNeutralSaturation)
-        {
-            return Math.Clamp(
-                (color.Value - MinimumNeutralValue) / (1 - MinimumNeutralValue),
-                0,
-                1);
-        }
-
         double saturationScore = Math.Clamp(
             (color.Saturation - MinimumSaturation) / (0.75 - MinimumSaturation),
             0,
@@ -312,9 +346,14 @@ public sealed class MarkerRecognizer
         int MaxY,
         long SumX,
         long SumY,
-        double ColorScoreTotal)
+        double ColorScoreTotal,
+        int OrthogonalAdjacencies)
     {
-        public MarkerComponent Add(int x, int y, double colorScore) =>
+        public MarkerComponent Add(
+            int x,
+            int y,
+            double colorScore,
+            int orthogonalAdjacencies) =>
             new(
                 Area + 1,
                 Math.Min(MinX, x),
@@ -323,6 +362,7 @@ public sealed class MarkerRecognizer
                 Math.Max(MaxY, y),
                 SumX + x,
                 SumY + y,
-                ColorScoreTotal + colorScore);
+                ColorScoreTotal + colorScore,
+                OrthogonalAdjacencies + orthogonalAdjacencies);
     }
 }

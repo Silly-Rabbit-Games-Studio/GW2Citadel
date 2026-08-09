@@ -39,8 +39,12 @@ public sealed class MarkerRecognizerTests
         Assert.All(markers, marker => Assert.InRange(marker.Confidence, 0.86, 1));
     }
 
-    [Fact]
-    public void RecognizeOmitsKindsDisabledInSettings()
+    [Theory]
+    [InlineData(MarkerKind.Commander)]
+    [InlineData(MarkerKind.PartyAndSquad)]
+    [InlineData(MarkerKind.Mentor)]
+    [InlineData(MarkerKind.SquadMarker)]
+    public void RecognizeOmitsEachKindDisabledInSettings(MarkerKind disabledKind)
     {
         PixelFrame frame = Frame(
             pixels =>
@@ -51,19 +55,30 @@ public sealed class MarkerRecognizerTests
                 DrawSquare(pixels, centerX: 10, centerY: 28, radius: 3, SquadBlue);
             });
 
-        IReadOnlyList<RecognizedMarker> markers = new MarkerRecognizer().Recognize(
-            frame,
-            new VisibleMarkerSettings(
-                Enabled: true,
-                Commanders: false,
-                PartyAndSquad: true,
-                Mentors: false,
-                SquadMarkers: true));
+        var settings = new VisibleMarkerSettings(
+            Enabled: true,
+            Commanders: disabledKind != MarkerKind.Commander,
+            PartyAndSquad: disabledKind != MarkerKind.PartyAndSquad,
+            Mentors: disabledKind != MarkerKind.Mentor,
+            SquadMarkers: disabledKind != MarkerKind.SquadMarker);
+        MarkerKind[] expectedKinds = disabledKind switch
+        {
+            MarkerKind.Commander =>
+                [MarkerKind.PartyAndSquad, MarkerKind.Mentor, MarkerKind.SquadMarker],
+            MarkerKind.PartyAndSquad =>
+                [MarkerKind.Commander, MarkerKind.Mentor, MarkerKind.SquadMarker],
+            MarkerKind.Mentor =>
+                [MarkerKind.Commander, MarkerKind.PartyAndSquad, MarkerKind.SquadMarker],
+            MarkerKind.SquadMarker =>
+                [MarkerKind.Commander, MarkerKind.PartyAndSquad, MarkerKind.Mentor],
+            _ => throw new ArgumentOutOfRangeException(nameof(disabledKind))
+        };
 
-        Assert.DoesNotContain(markers, marker => marker.Kind == MarkerKind.Commander);
-        Assert.DoesNotContain(markers, marker => marker.Kind == MarkerKind.Mentor);
-        Assert.Contains(markers, marker => marker.Kind == MarkerKind.PartyAndSquad);
-        Assert.Contains(markers, marker => marker.Kind == MarkerKind.SquadMarker);
+        IReadOnlyList<RecognizedMarker> markers = new MarkerRecognizer().Recognize(frame, settings);
+
+        Assert.Equal(
+            expectedKinds.OrderBy(kind => kind),
+            markers.Select(marker => marker.Kind).OrderBy(kind => kind));
     }
 
     [Fact]
@@ -88,6 +103,36 @@ public sealed class MarkerRecognizerTests
                 DrawDiamond(pixels, centerX: 8, centerY: 8, radius: 4, 0xff70866c);
                 DrawDot(pixels, centerX: 22, centerY: 8, radius: 2, 0xff9b9279);
                 DrawStar(pixels, centerX: 36, centerY: 9, radius: 5, 0xff6f7b83);
+            });
+
+        IReadOnlyList<RecognizedMarker> markers = new MarkerRecognizer().Recognize(
+            frame,
+            new VisibleMarkerSettings(Enabled: true));
+
+        Assert.Empty(markers);
+    }
+
+    [Fact]
+    public void RecognizeRejectsCommanderColorWithCheckerboardSilhouette()
+    {
+        PixelFrame frame = Frame(
+            pixels => DrawCheckerboard(pixels, centerX: 8, centerY: 8, radius: 4, CommanderPink));
+
+        IReadOnlyList<RecognizedMarker> markers = new MarkerRecognizer().Recognize(
+            frame,
+            new VisibleMarkerSettings(Enabled: true));
+
+        Assert.Empty(markers);
+    }
+
+    [Fact]
+    public void RecognizeRejectsBrightNeutralTerrainPatterns()
+    {
+        PixelFrame frame = Frame(
+            pixels =>
+            {
+                DrawDiamond(pixels, centerX: 10, centerY: 10, radius: 4, 0xfff4f4f4);
+                DrawSquare(pixels, centerX: 30, centerY: 26, radius: 3, 0xffffffff);
             });
 
         IReadOnlyList<RecognizedMarker> markers = new MarkerRecognizer().Recognize(
@@ -189,6 +234,20 @@ public sealed class MarkerRecognizerTests
             for (int x = -radius; x <= radius; x++)
             {
                 SetPixel(pixels, centerX + x, centerY + y, color);
+            }
+        }
+    }
+
+    private static void DrawCheckerboard(uint[] pixels, int centerX, int centerY, int radius, uint color)
+    {
+        for (int y = -radius; y <= radius; y++)
+        {
+            for (int x = -radius; x <= radius; x++)
+            {
+                if (((x + y) & 1) == 0)
+                {
+                    SetPixel(pixels, centerX + x, centerY + y, color);
+                }
             }
         }
     }
