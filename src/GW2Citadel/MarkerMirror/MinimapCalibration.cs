@@ -77,8 +77,17 @@ public sealed class MinimapCalibration
     private const int BoundarySampleCountPerEdge = 32;
     private const int ColorTolerance = 12;
     private const double MinimumBoundaryContrast = 20;
-    private const double MinimumCenterContrast = 20;
+    private const double MinimumMarkerPixelContrast = 30;
     private const double MinimumBoundarySimilarity = 0.9;
+    private const int MarkerSearchRadius = 12;
+    private const int MinimumMarkerArea = 7;
+    private const int MaximumMarkerArea = 80;
+    private const int MinimumMarkerSpan = 5;
+    private const int MaximumMarkerSpan = 15;
+    private const double MaximumMarkerAspectRatio = 2;
+    private const double MinimumMarkerFill = 0.12;
+    private const double MaximumMarkerFill = 0.75;
+    private const double MaximumMarkerCenterOffset = 2.5;
 
     private CalibrationSignature? _lastSignature;
     private PixelRect _lastCandidate;
@@ -167,21 +176,15 @@ public sealed class MinimapCalibration
         double boundaryLuminance = MeanBoundaryLuminance(frame, 0);
         double innerLuminance = MeanBoundaryLuminance(frame, inset);
         double boundaryContrast = innerLuminance - boundaryLuminance;
+        FrameStructure centeredMarker = InspectCenteredMarker(frame);
 
-        int centerX = frame.Width / 2;
-        int centerY = frame.Height / 2;
-        double centerLuminance = MeanSquareLuminance(frame, centerX, centerY, 4);
-        double centerSurroundLuminance = MeanSquareRingLuminance(frame, centerX, centerY, 8, 12);
-        double centerContrast = Math.Abs(centerLuminance - centerSurroundLuminance);
-
-        if (boundaryContrast < MinimumBoundaryContrast || centerContrast < MinimumCenterContrast)
+        if (boundaryContrast < MinimumBoundaryContrast || !centeredMarker.IsValid)
         {
             return default;
         }
 
         double boundaryScore = VisualConfidence(boundaryContrast, MinimumBoundaryContrast);
-        double centerScore = VisualConfidence(centerContrast, MinimumCenterContrast);
-        return new FrameStructure(true, Math.Min(boundaryScore, centerScore));
+        return new FrameStructure(true, Math.Min(boundaryScore, centeredMarker.Confidence));
     }
 
     private static double VisualConfidence(double contrast, double minimumContrast) =>
@@ -210,20 +213,138 @@ public sealed class MinimapCalibration
         return total / count;
     }
 
-    private static double MeanSquareLuminance(PixelFrame frame, int centerX, int centerY, int radius)
+    private static FrameStructure InspectCenteredMarker(PixelFrame frame)
     {
-        double total = 0;
-        int count = 0;
-        for (int y = centerY - radius; y <= centerY + radius; y++)
+        int centerX = frame.Width / 2;
+        int centerY = frame.Height / 2;
+        double background = MeanSquareRingLuminance(frame, centerX, centerY, 8, MarkerSearchRadius);
+        (int X, int Y, double Contrast) seed = FindMarkerSeed(frame, centerX, centerY, background);
+        if (seed.Contrast < MinimumMarkerPixelContrast)
         {
-            for (int x = centerX - radius; x <= centerX + radius; x++)
+            return default;
+        }
+
+        bool isBright = Luminance(frame.GetPixel(seed.X, seed.Y)) >= background;
+        MarkerComponent component = MeasureMarkerComponent(
+            frame,
+            centerX,
+            centerY,
+            seed.X,
+            seed.Y,
+            background,
+            isBright);
+
+        int width = component.MaxX - component.MinX + 1;
+        int height = component.MaxY - component.MinY + 1;
+        double aspectRatio = Math.Max(width, height) / (double)Math.Min(width, height);
+        double fill = component.Area / (double)(width * height);
+        double componentCenterX = component.SumX / (double)component.Area;
+        double componentCenterY = component.SumY / (double)component.Area;
+        double centerOffset = Math.Sqrt(
+            Math.Pow(componentCenterX - centerX, 2) +
+            Math.Pow(componentCenterY - centerY, 2));
+
+        if (component.Area < MinimumMarkerArea ||
+            component.Area > MaximumMarkerArea ||
+            width < MinimumMarkerSpan ||
+            height < MinimumMarkerSpan ||
+            width > MaximumMarkerSpan ||
+            height > MaximumMarkerSpan ||
+            aspectRatio > MaximumMarkerAspectRatio ||
+            fill < MinimumMarkerFill ||
+            fill > MaximumMarkerFill ||
+            centerOffset > MaximumMarkerCenterOffset)
+        {
+            return default;
+        }
+
+        return new FrameStructure(
+            true,
+            VisualConfidence(seed.Contrast, MinimumMarkerPixelContrast));
+    }
+
+    private static (int X, int Y, double Contrast) FindMarkerSeed(
+        PixelFrame frame,
+        int centerX,
+        int centerY,
+        double background)
+    {
+        (int X, int Y, double Contrast) seed = (centerX, centerY, 0);
+        for (int y = centerY - 1; y <= centerY + 1; y++)
+        {
+            for (int x = centerX - 1; x <= centerX + 1; x++)
             {
-                total += Luminance(frame.GetPixel(x, y));
-                count++;
+                double contrast = Math.Abs(Luminance(frame.GetPixel(x, y)) - background);
+                if (contrast > seed.Contrast)
+                {
+                    seed = (x, y, contrast);
+                }
             }
         }
 
-        return total / count;
+        return seed;
+    }
+
+    private static MarkerComponent MeasureMarkerComponent(
+        PixelFrame frame,
+        int centerX,
+        int centerY,
+        int seedX,
+        int seedY,
+        double background,
+        bool isBright)
+    {
+        int diameter = (MarkerSearchRadius * 2) + 1;
+        var visited = new bool[diameter * diameter];
+        var queueX = new int[diameter * diameter];
+        var queueY = new int[diameter * diameter];
+        int head = 0;
+        int tail = 1;
+        queueX[0] = seedX;
+        queueY[0] = seedY;
+        visited[((seedY - centerY + MarkerSearchRadius) * diameter) + seedX - centerX + MarkerSearchRadius] = true;
+
+        var component = new MarkerComponent(0, seedX, seedX, seedY, seedY, 0, 0);
+        ReadOnlySpan<int> deltaX = [1, -1, 0, 0];
+        ReadOnlySpan<int> deltaY = [0, 0, 1, -1];
+
+        while (head < tail)
+        {
+            int x = queueX[head];
+            int y = queueY[head++];
+            component = component.Add(x, y);
+
+            for (int direction = 0; direction < deltaX.Length; direction++)
+            {
+                int nextX = x + deltaX[direction];
+                int nextY = y + deltaY[direction];
+                int localX = nextX - centerX + MarkerSearchRadius;
+                int localY = nextY - centerY + MarkerSearchRadius;
+                if ((uint)localX >= (uint)diameter || (uint)localY >= (uint)diameter)
+                {
+                    continue;
+                }
+
+                int index = (localY * diameter) + localX;
+                if (visited[index])
+                {
+                    continue;
+                }
+
+                visited[index] = true;
+                double difference = Luminance(frame.GetPixel(nextX, nextY)) - background;
+                bool matchesPolarity = isBright
+                    ? difference >= MinimumMarkerPixelContrast
+                    : difference <= -MinimumMarkerPixelContrast;
+                if (matchesPolarity)
+                {
+                    queueX[tail] = nextX;
+                    queueY[tail++] = nextY;
+                }
+            }
+        }
+
+        return component;
     }
 
     private static double MeanSquareRingLuminance(
@@ -310,4 +431,24 @@ public sealed class MinimapCalibration
         int MapId);
 
     private readonly record struct FrameStructure(bool IsValid, double Confidence);
+
+    private readonly record struct MarkerComponent(
+        int Area,
+        int MinX,
+        int MaxX,
+        int MinY,
+        int MaxY,
+        long SumX,
+        long SumY)
+    {
+        public MarkerComponent Add(int x, int y) =>
+            new(
+                Area + 1,
+                Math.Min(MinX, x),
+                Math.Max(MaxX, x),
+                Math.Min(MinY, y),
+                Math.Max(MaxY, y),
+                SumX + x,
+                SumY + y);
+    }
 }

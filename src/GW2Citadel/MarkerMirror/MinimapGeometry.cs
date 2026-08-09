@@ -11,7 +11,6 @@ public readonly record struct PixelRect(int X, int Y, int Width, int Height)
 public static class MinimapGeometry
 {
     private const int EdgeInset = 10;
-    private const int CompassChromeGutter = 10;
     private const int MinimumCompassDimension = 100;
 
     public static PixelRect Locate(PixelRect client, MumbleState state)
@@ -29,10 +28,7 @@ public static class MinimapGeometry
 
         long clientRight = (long)client.X + client.Width;
         long clientBottom = (long)client.Y + client.Height;
-        long x = Math.Clamp(
-            clientRight - EdgeInset - CompassChromeGutter - width,
-            client.X,
-            clientRight - width);
+        long x = Math.Clamp(clientRight - EdgeInset - width, client.X, clientRight - width);
         long desiredY = state.IsCompassTopRight
             ? (long)client.Y + EdgeInset
             : clientBottom - EdgeInset - height;

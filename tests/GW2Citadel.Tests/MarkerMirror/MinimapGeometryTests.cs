@@ -14,7 +14,7 @@ public sealed class MinimapGeometryTests
 
         PixelRect result = MinimapGeometry.Locate(client, State(compassWidth: 320, compassHeight: 240));
 
-        Assert.Equal(new PixelRect(1580, 830, 320, 240), result);
+        Assert.Equal(new PixelRect(1590, 830, 320, 240), result);
     }
 
     [Fact]
@@ -24,7 +24,7 @@ public sealed class MinimapGeometryTests
 
         PixelRect result = MinimapGeometry.Locate(client, State(compassWidth: 320, compassHeight: 240, topRight: true));
 
-        Assert.Equal(new PixelRect(1580, 10, 320, 240), result);
+        Assert.Equal(new PixelRect(1590, 10, 320, 240), result);
     }
 
     [Fact]
@@ -34,7 +34,7 @@ public sealed class MinimapGeometryTests
 
         PixelRect result = MinimapGeometry.Locate(client, State(compassWidth: 300, compassHeight: 200));
 
-        Assert.Equal(new PixelRect(1060, 560, 300, 200), result);
+        Assert.Equal(new PixelRect(1070, 560, 300, 200), result);
     }
 
     [Theory]
@@ -89,19 +89,26 @@ public sealed class MinimapGeometryTests
         PixelRect client = change == SignatureChange.CompassPlacement
             ? new PixelRect(0, 0, 1920, 240)
             : new PixelRect(0, 0, 1920, 1080);
-        MumbleState state = State(compassWidth: 320, compassHeight: 240);
+        MumbleState state = State(
+            compassWidth: 320,
+            compassHeight: 240,
+            topRight: change == SignatureChange.ClientSize);
         PixelRect candidate = MinimapGeometry.Locate(client, state);
         CalibrateReady(calibration, client, state, candidate);
 
         (PixelRect changedClient, MumbleState changedState) = change switch
         {
-            SignatureChange.ClientSize => (new PixelRect(-80, 0, 2000, 1080), state),
+            SignatureChange.ClientSize => (client with { Height = 1200 }, state),
             SignatureChange.CompassSize => (client, state with { CompassWidth = 340 }),
             SignatureChange.CompassPlacement => (client, state with { UiState = 4 }),
             SignatureChange.MapId => (client, state with { MapId = state.MapId + 1 }),
             _ => throw new ArgumentOutOfRangeException(nameof(change))
         };
         PixelRect changedCandidate = MinimapGeometry.Locate(changedClient, changedState);
+        if (change is SignatureChange.ClientSize or SignatureChange.CompassPlacement)
+        {
+            Assert.Equal(candidate, changedCandidate);
+        }
 
         CalibrationResult result = calibration.Validate(
             Frame(changedClient, changedState),
@@ -124,6 +131,26 @@ public sealed class MinimapGeometryTests
 
         CalibrationResult result = calibration.Validate(
             Frame(client, state, hasBoundary: hasBoundary, hasCenterMarker: hasCenterMarker),
+            candidate);
+
+        Assert.Equal(CalibrationStatus.Calibrating, result.Status);
+        Assert.False(result.IsValid);
+        Assert.Equal(0, result.Confidence);
+    }
+
+    [Theory]
+    [InlineData(CenterPattern.SolidBlock)]
+    [InlineData(CenterPattern.HorizontalLabel)]
+    [InlineData(CenterPattern.CheckeredTerrain)]
+    public void CalibrationRejectsCenteredContrastWithoutMarkerLikeShape(CenterPattern centerPattern)
+    {
+        var calibration = new MinimapCalibration();
+        PixelRect client = new(0, 0, 1920, 1080);
+        MumbleState state = State(compassWidth: 320, compassHeight: 240);
+        PixelRect candidate = MinimapGeometry.Locate(client, state);
+
+        CalibrationResult result = calibration.Validate(
+            Frame(client, state, centerPattern: centerPattern),
             candidate);
 
         Assert.Equal(CalibrationStatus.Calibrating, result.Status);
@@ -166,7 +193,8 @@ public sealed class MinimapGeometryTests
         MumbleState state,
         bool hasBoundary = true,
         bool hasCenterMarker = true,
-        uint boundaryColor = 0xff101010)
+        uint boundaryColor = 0xff101010,
+        CenterPattern centerPattern = CenterPattern.MarkerCross)
     {
         PixelRect candidate = MinimapGeometry.Locate(client, state);
         var pixels = new uint[candidate.Width * candidate.Height];
@@ -190,14 +218,48 @@ public sealed class MinimapGeometryTests
         {
             int centerX = candidate.Width / 2;
             int centerY = candidate.Height / 2;
-            for (int offset = -4; offset <= 4; offset++)
+            switch (centerPattern)
             {
-                pixels[(centerY * candidate.Width) + centerX + offset] = 0xfff0f0f0;
-                pixels[((centerY + offset) * candidate.Width) + centerX] = 0xfff0f0f0;
+                case CenterPattern.MarkerCross:
+                    for (int offset = -4; offset <= 4; offset++)
+                    {
+                        pixels[(centerY * candidate.Width) + centerX + offset] = 0xfff0f0f0;
+                        pixels[((centerY + offset) * candidate.Width) + centerX] = 0xfff0f0f0;
+                    }
+                    break;
+                case CenterPattern.SolidBlock:
+                    FillRectangle(pixels, candidate.Width, centerX - 4, centerY - 4, 9, 9);
+                    break;
+                case CenterPattern.HorizontalLabel:
+                    FillRectangle(pixels, candidate.Width, centerX - 12, centerY - 1, 25, 3);
+                    break;
+                case CenterPattern.CheckeredTerrain:
+                    for (int y = -4; y <= 4; y++)
+                    {
+                        for (int x = -4; x <= 4; x++)
+                        {
+                            if (((x + y) & 1) == 0)
+                            {
+                                pixels[((centerY + y) * candidate.Width) + centerX + x] = 0xfff0f0f0;
+                            }
+                        }
+                    }
+                    break;
             }
         }
 
         return new PixelFrame(candidate.Width, candidate.Height, pixels, client, state);
+    }
+
+    private static void FillRectangle(uint[] pixels, int stride, int x, int y, int width, int height)
+    {
+        for (int row = y; row < y + height; row++)
+        {
+            for (int column = x; column < x + width; column++)
+            {
+                pixels[(row * stride) + column] = 0xfff0f0f0;
+            }
+        }
     }
 
     private static MumbleState State(ushort compassWidth, ushort compassHeight, bool topRight = false) =>
@@ -217,5 +279,13 @@ public sealed class MinimapGeometryTests
         CompassSize,
         CompassPlacement,
         MapId
+    }
+
+    public enum CenterPattern
+    {
+        MarkerCross,
+        SolidBlock,
+        HorizontalLabel,
+        CheckeredTerrain
     }
 }
