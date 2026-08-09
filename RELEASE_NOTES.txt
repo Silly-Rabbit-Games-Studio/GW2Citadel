@@ -1,3 +1,16 @@
+GW2Citadel v0.2.0-preview.9 - Typed Statistics Preview
+
+- Normalizes supported ArcDPS bridge and Healing Stats events into one encounter model.
+- Adds a sixth REAL TIME tab with connection, parser, actor, combat, healing, boon, reset, and context diagnostics.
+- Caps the Real Time feed at 500 local rows and adds an independent clear action.
+- Replaces the all-columns switch with persistent ESSENTIAL, STANDARD, and DETAILED slider levels.
+- Keeps Combat, Healing, Boons, NPCs, and Siege on one encounter clock and reset.
+- Makes the statistics window minimizable, draggable, and resizable.
+- Adds a two-connection regression test to prevent duplicate subscriptions or replayed bridge events.
+- Does not bundle or require Nexus.
+
+This is a Windows testing preview. Commander, squad, WvW, target, healing, boon, minimize/restore, and shutdown behavior still require in-game confirmation before a final release.
+
 GW2Citadel v0.1.54.2 - Exit Crash Hotfix
 
 - Fixes the confirmed arcdps_bridge.dll access violation that could crash Guild Wars 2 while exiting.

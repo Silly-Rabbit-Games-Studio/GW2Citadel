@@ -105,6 +105,8 @@ public class OverlayWindow : Window, IComponentConnector
 		{
 			string previousTooltip = null;
 			Brush previousBrush = null;
+			int? previousMapId = null;
+			bool? previousCommander = null;
 			while (!_shutdown.IsCancellationRequested)
 			{
 				bool flag = GameDetector.IsRunning();
@@ -126,6 +128,18 @@ public class OverlayWindow : Window, IComponentConnector
 					linkIndicator2.ToolTip = toolTip;
 				}
 				_map.UpdatePosition(state, flag);
+				if (state.IsConnected &&
+					(previousMapId != state.MapId || previousCommander != state.IsCommander))
+				{
+					_statistics.Apply(new NormalizedCombatEvent(
+						NormalizedEventKind.Context,
+						"MumbleLink",
+						DateTimeOffset.UtcNow,
+						state.UiTick,
+						Status: $"Map {state.MapId}; Commander {(state.IsCommander ? "on" : "off")}"));
+					previousMapId = state.MapId;
+					previousCommander = state.IsCommander;
+				}
 				await Task.Delay(MinimapRefreshPolicy.PositionInterval, _shutdown.Token);
 			}
 		}

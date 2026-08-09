@@ -102,6 +102,28 @@ public sealed class ArcBridgeClientLifecycleTests
         Assert.Equal(new[] { true, false }, transitions.ToArray());
     }
 
+    [Fact]
+    public async Task ReconnectSubscribesOncePerConnectionAndDoesNotReplayEvents()
+    {
+        string pipeName = $"arcdps-bridge-{Guid.NewGuid():N}";
+        var observed = new ConcurrentQueue<string>();
+        using var client = new ArcBridgeClient(pipeName);
+        client.EventReceived += json =>
+        {
+            if (json.TryGetProperty("sequence", out var sequence))
+                observed.Enqueue(sequence.GetString()!);
+        };
+
+        Task<int> server = RunTwoConnectionServerAsync(pipeName);
+        client.Start();
+
+        int subscriptionCount = await server.WaitAsync(TimeSpan.FromSeconds(12));
+        await WaitUntilAsync(() => observed.Count == 2, TimeSpan.FromSeconds(2));
+
+        Assert.Equal(2, subscriptionCount);
+        Assert.Equal(new[] { "first", "second" }, observed.ToArray());
+    }
+
     private static async Task RunRejectedServerAsync()
     {
         using var server = CreateServer();
@@ -145,6 +167,35 @@ public sealed class ArcBridgeClientLifecycleTests
             server,
             legacyV1 ? "{\"status\":{\"success\":true}}" : "{\"data\":{\"success\":true}}");
         await WriteMessageAsync(server, $"{{\"type\":\"{closingType}\"}}");
+    }
+
+    private static async Task<int> RunTwoConnectionServerAsync(string pipeName)
+    {
+        int subscriptions = 0;
+        foreach (string sequence in new[] { "first", "second" })
+        {
+            using var server = CreateServer(pipeName);
+            await server.WaitForConnectionAsync().WaitAsync(TimeSpan.FromSeconds(7));
+            await WriteMessageAsync(server, "{\"type\":\"info\",\"info\":{}}");
+            Assert.Equal("{\"subscribe\":7}", await ReadMessageAsync(server));
+            subscriptions++;
+            await WriteMessageAsync(server, "{\"status\":{\"success\":true}}");
+            await WriteMessageAsync(server, $"{{\"type\":\"CombatEvent\",\"sequence\":\"{sequence}\"}}");
+            await Task.Delay(50);
+        }
+
+        return subscriptions;
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
+    {
+        DateTimeOffset deadline = DateTimeOffset.UtcNow + timeout;
+        while (!predicate())
+        {
+            if (DateTimeOffset.UtcNow >= deadline)
+                throw new TimeoutException("Expected bridge events were not observed in time.");
+            await Task.Delay(20);
+        }
     }
 
     private static NamedPipeServerStream CreateServer(string pipeName = "arcdps-bridge") =>
