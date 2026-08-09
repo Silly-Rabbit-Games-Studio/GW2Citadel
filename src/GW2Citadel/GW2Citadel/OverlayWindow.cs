@@ -1,0 +1,406 @@
+using System;
+using System.CodeDom.Compiler;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using GW2Citadel.Core;
+
+namespace GW2Citadel;
+
+public class OverlayWindow : Window, IComponentConnector
+{
+	private static readonly Brush ConnectedBrush = new SolidColorBrush(Color.FromRgb(92, 201, 132));
+
+	private static readonly Brush GameOnlyBrush = new SolidColorBrush(Color.FromRgb(230, 185, 92));
+
+	private static readonly Brush DisconnectedBrush = new SolidColorBrush(Color.FromRgb(217, 90, 90));
+
+	private readonly MumbleLinkReader _mumble = new MumbleLinkReader();
+
+	private readonly ArcBridgeClient _bridge = new ArcBridgeClient();
+
+	private readonly HealingProviderClient _healingProvider = new HealingProviderClient();
+
+	private readonly CancellationTokenSource _shutdown = new CancellationTokenSource();
+
+	private MapOverlayWindow _map;
+
+	private StatisticsWindow _statistics;
+
+	private bool _stayOnTop = true;
+
+	internal Button TopmostButton;
+
+	internal Ellipse LinkIndicator;
+
+	private bool _contentLoaded;
+
+	private Window[] Panels => new Window[2] { _map, _statistics };
+
+	public OverlayWindow()
+	{
+		InitializeComponent();
+		base.Loaded += OnLoaded;
+		base.Closing += OnClosing;
+	}
+
+	private async void OnLoaded(object sender, RoutedEventArgs e)
+	{
+		SettingsStore.LoadOrCreate();
+		_map = new MapOverlayWindow(24.0, 100.0);
+		_statistics = new StatisticsWindow(340.0, 100.0);
+		_bridge.ConnectionChanged += delegate(bool connected, string message)
+		{
+			((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)(Action)delegate
+			{
+				_statistics.SetBridgeStatus(connected, message);
+			}, Array.Empty<object>());
+		};
+		_bridge.EventReceived += delegate(JsonElement message)
+		{
+			((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)(Action)delegate
+			{
+				_statistics.ApplyBridgeEvent(message);
+			}, Array.Empty<object>());
+		};
+		_bridge.Start();
+		_healingProvider.ConnectionChanged += delegate(bool connected, string message)
+		{
+			((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)(Action)delegate
+			{
+				_statistics.SetHealingProviderStatus(connected, message);
+			}, Array.Empty<object>());
+		};
+		_healingProvider.EventReceived += delegate(JsonElement message)
+		{
+			((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)(Action)delegate
+			{
+				_statistics.ApplyHealingProviderEvent(message);
+			}, Array.Empty<object>());
+		};
+		_healingProvider.Start();
+		_statistics.Select(StatisticsTab.Combat);
+		_statistics.SetDetailedColumns(show: false);
+		_statistics.Show();
+		try
+		{
+			string previousTooltip = null;
+			Brush previousBrush = null;
+			while (!_shutdown.IsCancellationRequested)
+			{
+				bool flag = GameDetector.IsRunning();
+				MumbleState state = _mumble.TryRead();
+				Brush brush = (state.IsConnected ? ConnectedBrush : (flag ? GameOnlyBrush : DisconnectedBrush));
+				string text = (state.IsConnected ? "Guild Wars 2 and Mumble Link connected" : (flag ? "Guild Wars 2 detected; Mumble Link unavailable" : "Guild Wars 2 not detected"));
+				if (brush != previousBrush)
+				{
+					Ellipse linkIndicator = LinkIndicator;
+					Brush fill;
+					previousBrush = (fill = brush);
+					linkIndicator.Fill = fill;
+				}
+				if (text != previousTooltip)
+				{
+					Ellipse linkIndicator2 = LinkIndicator;
+					string toolTip;
+					previousTooltip = (toolTip = text);
+					linkIndicator2.ToolTip = toolTip;
+				}
+				_map.UpdatePosition(state, flag);
+				await Task.Delay(500, _shutdown.Token);
+			}
+		}
+		catch (OperationCanceledException)
+		{
+		}
+	}
+
+	private static void Toggle(Window panel)
+	{
+		if (panel.IsVisible)
+		{
+			panel.Hide();
+		}
+		else
+		{
+			panel.Show();
+		}
+	}
+
+	private void ToggleNavigation(object sender, RoutedEventArgs e)
+	{
+		Toggle(_map);
+	}
+
+	private void OpenMainMenu(object sender, RoutedEventArgs e)
+	{
+		ContextMenu contextMenu = new ContextMenu
+		{
+			PlacementTarget = (sender as UIElement),
+			Placement = PlacementMode.Bottom
+		};
+		contextMenu.Items.Add(MakeActionItem(_map.IsVisible ? "HIDE MAP" : "SHOW MAP", delegate
+		{
+			Toggle(_map);
+		}));
+		contextMenu.Items.Add(new Separator());
+		contextMenu.Items.Add(MakeStatisticsItem("COMBAT / DPS", StatisticsTab.Combat));
+		contextMenu.Items.Add(MakeStatisticsItem("HEALING", StatisticsTab.Healing));
+		contextMenu.Items.Add(MakeStatisticsItem("BOONS", StatisticsTab.Boons));
+		contextMenu.Items.Add(MakeStatisticsItem("NPCS", StatisticsTab.Npcs));
+		contextMenu.Items.Add(MakeStatisticsItem("WVW SIEGE", StatisticsTab.Siege));
+		contextMenu.Items.Add(MakeActionItem(_statistics.DetailedColumns ? "HIDE EXTRA COLUMNS" : "SHOW ALL COLUMNS", delegate
+		{
+			_statistics.SetDetailedColumns(!_statistics.DetailedColumns);
+		}));
+		contextMenu.Items.Add(new Separator());
+		contextMenu.Items.Add(MakeActionItem("TOOLS AND GUIDES", delegate
+		{
+			OpenTools(sender, e);
+		}));
+		contextMenu.Items.Add(MakeActionItem("ADD-ON SETUP", delegate
+		{
+			OpenSetup(sender, e);
+		}));
+		contextMenu.Items.Add(new Separator());
+		contextMenu.Items.Add(MakeActionItem("RESET ENCOUNTER", _statistics.ResetEncounter));
+		MenuItem menuItem = new MenuItem
+		{
+			Header = "AUTO RESET"
+		};
+		int[] array = new int[6] { 1, 3, 5, 10, 15, 30 };
+		foreach (int minutes in array)
+		{
+			menuItem.Items.Add(MakeActionItem($"{minutes} MINUTES", delegate
+			{
+				_statistics.SetEncounterTimeout(minutes);
+			}));
+		}
+		contextMenu.Items.Add(menuItem);
+		contextMenu.IsOpen = true;
+	}
+
+	private void OpenStatisticsMenu(object sender, RoutedEventArgs e)
+	{
+		new ContextMenu
+		{
+			PlacementTarget = (sender as UIElement),
+			Placement = PlacementMode.Bottom,
+			Items = 
+			{
+				(object)MakeStatisticsItem("COMBAT / DPS", StatisticsTab.Combat),
+				(object)MakeStatisticsItem("HEALING", StatisticsTab.Healing),
+				(object)MakeStatisticsItem("BOONS", StatisticsTab.Boons),
+				(object)MakeStatisticsItem("NPCS", StatisticsTab.Npcs),
+				(object)MakeStatisticsItem("WVW SIEGE", StatisticsTab.Siege)
+			},
+			IsOpen = true
+		};
+	}
+
+	private MenuItem MakeStatisticsItem(string title, StatisticsTab tab)
+	{
+		MenuItem menuItem = new MenuItem();
+		menuItem.Header = title;
+		menuItem.Click += delegate
+		{
+			_statistics.Select(tab);
+			ShowStatistics();
+		};
+		return menuItem;
+	}
+
+	private static MenuItem MakeActionItem(string title, Action action)
+	{
+		MenuItem menuItem = new MenuItem();
+		menuItem.Header = title;
+		menuItem.Click += delegate
+		{
+			action();
+		};
+		return menuItem;
+	}
+
+	private void ToggleCombat(object sender, RoutedEventArgs e)
+	{
+		_statistics.Select(StatisticsTab.Combat);
+		ShowStatistics();
+	}
+
+	private void ToggleHealing(object sender, RoutedEventArgs e)
+	{
+		_statistics.Select(StatisticsTab.Healing);
+		ShowStatistics();
+	}
+
+	private void ToggleBoons(object sender, RoutedEventArgs e)
+	{
+		_statistics.Select(StatisticsTab.Boons);
+		ShowStatistics();
+	}
+
+	private void OpenApi(object sender, RoutedEventArgs e)
+	{
+		ApiWindow apiWindow = new ApiWindow();
+		apiWindow.Owner = this;
+		apiWindow.Left = base.Left + 40.0;
+		apiWindow.Top = base.Top + 55.0;
+		apiWindow.Show();
+	}
+
+	private void OpenTools(object sender, RoutedEventArgs e)
+	{
+		ToolsWindow toolsWindow = new ToolsWindow();
+		toolsWindow.Owner = this;
+		toolsWindow.Left = base.Left + 100.0;
+		toolsWindow.Top = base.Top + 55.0;
+		toolsWindow.Topmost = _stayOnTop;
+		toolsWindow.Show();
+	}
+
+	private void OpenSetup(object sender, RoutedEventArgs e)
+	{
+		SetupWindow setupWindow = new SetupWindow();
+		setupWindow.Owner = this;
+		setupWindow.Left = base.Left + 80.0;
+		setupWindow.Top = base.Top + 55.0;
+		setupWindow.Topmost = _stayOnTop;
+		setupWindow.Show();
+	}
+
+	private void OpenEfficiency(object sender, RoutedEventArgs e)
+	{
+		EfficiencyWindow efficiencyWindow = new EfficiencyWindow();
+		efficiencyWindow.Owner = this;
+		efficiencyWindow.Left = Math.Max(0.0, base.Left - 420.0);
+		efficiencyWindow.Top = base.Top + 55.0;
+		efficiencyWindow.Topmost = _stayOnTop;
+		efficiencyWindow.Show();
+	}
+
+	private void OpenEliteInsights(object sender, RoutedEventArgs e)
+	{
+		EliteInsightsWindow eliteInsightsWindow = new EliteInsightsWindow();
+		eliteInsightsWindow.Owner = this;
+		eliteInsightsWindow.Left = base.Left + 80.0;
+		eliteInsightsWindow.Top = base.Top + 65.0;
+		eliteInsightsWindow.Topmost = _stayOnTop;
+		eliteInsightsWindow.Show();
+	}
+
+	private void ToggleTopmost(object sender, RoutedEventArgs e)
+	{
+		_stayOnTop = !_stayOnTop;
+		base.Topmost = _stayOnTop;
+		Window[] panels = Panels;
+		for (int i = 0; i < panels.Length; i++)
+		{
+			panels[i].Topmost = _stayOnTop;
+		}
+		TopmostButton.Content = (_stayOnTop ? "TOP" : "SHOW");
+		TopmostButton.ToolTip = (_stayOnTop ? "Place GW2Citadel behind Guild Wars 2." : "Bring GW2Citadel back on top of Guild Wars 2.");
+	}
+
+	private void ResetCombat(object sender, RoutedEventArgs e)
+	{
+		_statistics.ResetEncounter();
+	}
+
+	private void ShowStatistics()
+	{
+		if (!_statistics.IsVisible)
+		{
+			_statistics.Show();
+		}
+		_statistics.Activate();
+	}
+
+	private void CloseCitadel(object sender, RoutedEventArgs e)
+	{
+		Close();
+	}
+
+	private void DragToolbar(object sender, MouseButtonEventArgs e)
+	{
+		if (e.LeftButton != MouseButtonState.Pressed)
+		{
+			return;
+		}
+		object originalSource = e.OriginalSource;
+		for (DependencyObject val = (DependencyObject)((originalSource is DependencyObject) ? originalSource : null); val != null; val = VisualTreeHelper.GetParent(val))
+		{
+			if ((val is ButtonBase || val is Slider) ? true : false)
+			{
+				return;
+			}
+		}
+		DragMove();
+	}
+
+	private void OnClosing(object? sender, CancelEventArgs e)
+	{
+		_shutdown.Cancel();
+		_mumble.Dispose();
+		_bridge.Dispose();
+		_healingProvider.Dispose();
+		if (_map != null)
+		{
+			Window[] panels = Panels;
+			for (int i = 0; i < panels.Length; i++)
+			{
+				panels[i].Close();
+			}
+		}
+	}
+
+	[DebuggerNonUserCode]
+	[GeneratedCode("PresentationBuildTasks", "9.0.18.0")]
+	public void InitializeComponent()
+	{
+		if (!_contentLoaded)
+		{
+			_contentLoaded = true;
+			Uri resourceLocator = new Uri("/GW2Citadel;V0.1.53.1;component/overlaywindow.xaml", UriKind.Relative);
+			Application.LoadComponent(this, resourceLocator);
+		}
+	}
+
+	[DebuggerNonUserCode]
+	[GeneratedCode("PresentationBuildTasks", "9.0.18.0")]
+	[EditorBrowsable(EditorBrowsableState.Never)]
+	void IComponentConnector.Connect(int connectionId, object target)
+	{
+		switch (connectionId)
+		{
+		case 1:
+			((Border)target).MouseLeftButtonDown += DragToolbar;
+			break;
+		case 2:
+			((Button)target).Click += OpenMainMenu;
+			break;
+		case 3:
+			TopmostButton = (Button)target;
+			TopmostButton.Click += ToggleTopmost;
+			break;
+		case 4:
+			LinkIndicator = (Ellipse)target;
+			break;
+		case 5:
+			((Button)target).Click += CloseCitadel;
+			break;
+		default:
+			_contentLoaded = true;
+			break;
+		}
+	}
+}
