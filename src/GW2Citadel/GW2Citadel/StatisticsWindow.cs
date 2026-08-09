@@ -11,6 +11,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using GW2Citadel.Core;
+using GW2Citadel.Statistics;
 
 namespace GW2Citadel;
 
@@ -464,9 +465,13 @@ public sealed class StatisticsWindow : Window
 		}
 		string text2 = (string)obj;
 		string text3;
-		if (!string.IsNullOrWhiteSpace(text))
+		if (!flag && _friendlyTeam.HasValue && num2 != 0 && !IsFriendlyTeam(num2))
 		{
-			text3 = text;
+			text3 = "Enemy";
+		}
+		else if (!ActorIdentityResolver.IsPlaceholder(text))
+		{
+			text3 = text!;
 		}
 		else
 		{
@@ -513,7 +518,9 @@ public sealed class StatisticsWindow : Window
 			{
 				_friendlyTeam = num2;
 			}
-			string item = ((!string.IsNullOrWhiteSpace(text) && text != "0") ? text : (flag ? "Player" : (IsFriendlyTeam(num2) ? "Ally" : "Enemy")));
+			string item = (!flag && _friendlyTeam.HasValue && num2 != 0 && !IsFriendlyTeam(num2))
+				? "Enemy"
+				: (!ActorIdentityResolver.IsPlaceholder(text) ? text! : (flag ? "Player" : (IsFriendlyTeam(num2) ? "Ally" : "Enemy")));
 			_agents[id] = (item, ProfessionCatalog.Display(num, elite));
 			UpdateAccumulatedIdentity(id);
 			if (destination.TryGetProperty("id", out var value6) && value6.TryGetUInt64(out var value7) && value7 != 0 && value7 <= 65535)
@@ -596,7 +603,7 @@ public sealed class StatisticsWindow : Window
 		}
 		JsonElement value;
 		string text = (target.TryGetProperty("name", out value) ? value.GetString() : null);
-		if (string.IsNullOrWhiteSpace(text) || text == "0")
+		if (ActorIdentityResolver.IsPlaceholder(text))
 		{
 			return false;
 		}
@@ -613,7 +620,7 @@ public sealed class StatisticsWindow : Window
 		}
 		JsonElement value5;
 		string text = (npc.TryGetProperty("name", out value5) ? value5.GetString() : null);
-		_agents[id] = ((string.IsNullOrWhiteSpace(text) || text == "0") ? "NPC Pet/Summon" : text, "NPC Pet/Summon • " + value4.Item2);
+		_agents[id] = (ActorIdentityResolver.IsPlaceholder(text) ? "NPC Pet/Summon" : text!, "NPC Pet/Summon - " + value4.Item2);
 		return true;
 	}
 
@@ -685,7 +692,7 @@ public sealed class StatisticsWindow : Window
 			}
 		}
 		Npcs.Clear();
-		foreach (var item3 in _npcs.Values.OrderByDescending<(string, string, long), long>(((string Name, string Type, long DamageTaken) x) => x.DamageTaken))
+		foreach (var item3 in _npcs.Values.Where(x => x.Type != "WvW Siege").OrderByDescending<(string, string, long), long>(((string Name, string Type, long DamageTaken) x) => x.DamageTaken))
 		{
 			Npcs.Add(new NpcRow(item3.Item1, item3.Item2, (int)Math.Min(2147483647L, item3.Item3)));
 		}
@@ -733,11 +740,7 @@ public sealed class StatisticsWindow : Window
 
 	private static string ClassifyNpc(string name)
 	{
-		if (!new string[10] { "Arrow Cart", "Ballista", "Catapult", "Trebuchet", "Flame Ram", "Siege Golem", "Shield Generator", "Cannon", "Mortar", "Burning Oil" }.Any((string siege) => name.Contains(siege, StringComparison.OrdinalIgnoreCase)))
-		{
-			return "NPC/Creature";
-		}
-		return "WvW Siege";
+		return SiegeClassifier.IsSiege(name) ? "WvW Siege" : "NPC/Creature";
 	}
 
 	private TabItem MakeTab<T>(string title, ObservableCollection<T> rows, (string Header, string Property)[] columns)
