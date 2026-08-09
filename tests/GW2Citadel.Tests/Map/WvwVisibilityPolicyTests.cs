@@ -1,0 +1,24 @@
+using GW2Citadel.Map;
+using Xunit;
+
+namespace GW2Citadel.Tests.Map;
+
+public sealed class WvwVisibilityPolicyTests
+{
+    [Theory]
+    [InlineData(WvwRevealSource.Watchtower, true, true)]
+    [InlineData(WvwRevealSource.Sentry, true, true)]
+    [InlineData(WvwRevealSource.Watchtower, false, false)]
+    [InlineData(WvwRevealSource.Sentry, false, false)]
+    [InlineData(WvwRevealSource.None, true, false)]
+    public void EnemyVisibilityRequiresAnOwnedDocumentedReveal(WvwRevealSource source, bool viewerOwnsSource, bool expected)
+    {
+        Assert.Equal(expected, WvwVisibilityPolicy.CanShowEnemy(source, viewerOwnsSource, hasDocumentedPosition: true));
+    }
+
+    [Fact]
+    public void RevealWithoutDocumentedPositionIsNotShown()
+    {
+        Assert.False(WvwVisibilityPolicy.CanShowEnemy(WvwRevealSource.Sentry, viewerOwnsSource: true, hasDocumentedPosition: false));
+    }
+}
