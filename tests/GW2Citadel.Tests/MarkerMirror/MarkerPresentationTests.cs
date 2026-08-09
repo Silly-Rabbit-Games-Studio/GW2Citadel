@@ -137,6 +137,76 @@ public sealed class MarkerPresentationTests
         Assert.Contains("API key", confirmation, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task DiagnosticCloseDuringConfirmationPreventsCaptureFromStarting()
+    {
+        using var session = new VisibleMarkerDiagnosticSession();
+        Task? close = null;
+        bool captureStarted = false;
+
+        Task request = session.RunAsync(
+            confirm: () =>
+            {
+                close = session.StopAsync();
+                close.GetAwaiter().GetResult();
+                session.Dispose();
+                return true;
+            },
+            capture: _ =>
+            {
+                captureStarted = true;
+                return Task.CompletedTask;
+            });
+
+        await request;
+        Assert.NotNull(close);
+
+        Assert.False(captureStarted);
+    }
+
+    [Fact]
+    public async Task OverlappingDiagnosticRequestsShareOneCaptureAndCloseAwaitsIt()
+    {
+        using var session = new VisibleMarkerDiagnosticSession();
+        var captureStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        int confirmations = 0;
+        int captures = 0;
+
+        Task first = session.RunAsync(
+            confirm: () =>
+            {
+                confirmations++;
+                return true;
+            },
+            capture: async token =>
+            {
+                captures++;
+                captureStarted.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            });
+        await captureStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
+
+        Task second = session.RunAsync(
+            confirm: () =>
+            {
+                confirmations++;
+                return true;
+            },
+            capture: _ =>
+            {
+                captures++;
+                return Task.CompletedTask;
+            });
+
+        Assert.Same(first, second);
+        await session.StopAsync().WaitAsync(TimeSpan.FromSeconds(1));
+        await Task.WhenAll(first, second);
+
+        Assert.Equal(1, confirmations);
+        Assert.Equal(1, captures);
+    }
+
     private static MarkerMirrorSnapshot Snapshot(
         MarkerMirrorStatus status,
         DateTimeOffset timestamp,

@@ -35,11 +35,10 @@ public sealed class MapOverlayWindow : Window
     private readonly Polygon _playerArrow;
     private readonly Grid _mapLayer;
     private readonly object _markerStateGate = new();
-    private readonly object _diagnosticTaskGate = new();
+    private readonly VisibleMarkerDiagnosticSession _diagnosticSession = new();
     private readonly VisibleMarkerMirror _visibleMarkerMirror = new(new WindowsMinimapCapture());
     private readonly CancellationTokenSource _visibleMarkerCancellation = new();
     private readonly Task _visibleMarkerTask;
-    private Task _diagnosticTask = Task.CompletedTask;
     private CancellationTokenSource? _renderCancellation;
     private MapMetadata? _metadata;
     private int _mapId;
@@ -349,12 +348,8 @@ public sealed class MapOverlayWindow : Window
         }
 
         _visibleMarkerStopped = true;
+        Task diagnosticTask = _diagnosticSession.StopAsync();
         _visibleMarkerCancellation.Cancel();
-        Task diagnosticTask;
-        lock (_diagnosticTaskGate)
-        {
-            diagnosticTask = _diagnosticTask;
-        }
 
         try
         {
@@ -373,6 +368,7 @@ public sealed class MapOverlayWindow : Window
         }
 
         _visibleMarkerMirror.Dispose();
+        _diagnosticSession.Dispose();
         _visibleMarkerCancellation.Dispose();
     }
 
@@ -546,20 +542,9 @@ public sealed class MapOverlayWindow : Window
 
     private Task SaveDiagnosticFrameAsync()
     {
-        Task task = SaveDiagnosticFrameCoreAsync();
-        lock (_diagnosticTaskGate)
-        {
-            _diagnosticTask = task;
-        }
-
-        return task;
-    }
-
-    private async Task SaveDiagnosticFrameCoreAsync()
-    {
         if (_visibleMarkerStopped)
         {
-            return;
+            return Task.CompletedTask;
         }
 
         string destination = System.IO.Path.Combine(
@@ -567,25 +552,38 @@ public sealed class MapOverlayWindow : Window
             "GW2Citadel",
             "Diagnostics",
             $"visible-minimap-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss-fff}.png");
-        MessageBoxResult confirmation = MessageBox.Show(
-            this,
-            VisibleMarkerDiagnosticPolicy.ConfirmationText(destination),
-            "Confirm cropped minimap diagnostic",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Warning,
-            MessageBoxResult.No);
-        if (confirmation != MessageBoxResult.Yes)
-        {
-            return;
-        }
-
-        _visibleMarkerStatus.Text = "VISIBLE MARKERS: DIAGNOSTIC ARMED";
-        using var diagnosticCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-            _visibleMarkerCancellation.Token);
-        diagnosticCancellation.CancelAfter(TimeSpan.FromSeconds(10));
-        using var capture = new WindowsMinimapCapture();
         try
         {
+            return _diagnosticSession.RunAsync(
+                confirm: () => MessageBox.Show(
+                    this,
+                    VisibleMarkerDiagnosticPolicy.ConfirmationText(destination),
+                    "Confirm cropped minimap diagnostic",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning,
+                    MessageBoxResult.No) == MessageBoxResult.Yes,
+                capture: token => SaveDiagnosticFrameCoreAsync(destination, token));
+        }
+        catch (Exception exception)
+        {
+            PostDiagnosticMessage("Cropped minimap not saved", exception.Message);
+            return Task.CompletedTask;
+        }
+    }
+
+    private async Task SaveDiagnosticFrameCoreAsync(
+        string destination,
+        CancellationToken lifetimeToken)
+    {
+        CancellationTokenSource? diagnosticCancellation = null;
+        WindowsMinimapCapture? capture = null;
+        try
+        {
+            lifetimeToken.ThrowIfCancellationRequested();
+            _visibleMarkerStatus.Text = "VISIBLE MARKERS: DIAGNOSTIC ARMED";
+            diagnosticCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
+            diagnosticCancellation.CancelAfter(TimeSpan.FromSeconds(10));
+            capture = new WindowsMinimapCapture();
             while (true)
             {
                 MumbleState state;
@@ -611,7 +609,7 @@ public sealed class MapOverlayWindow : Window
                     diagnosticCancellation.Token).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException) when (!_visibleMarkerCancellation.IsCancellationRequested)
+        catch (OperationCanceledException) when (!lifetimeToken.IsCancellationRequested)
         {
             PostDiagnosticMessage(
                 "Cropped minimap not saved",
@@ -628,6 +626,11 @@ public sealed class MapOverlayWindow : Window
         catch (Exception exception)
         {
             PostDiagnosticMessage("Cropped minimap not saved", exception.Message);
+        }
+        finally
+        {
+            capture?.Dispose();
+            diagnosticCancellation?.Dispose();
         }
     }
 
@@ -863,5 +866,198 @@ public static class VisibleMarkerDiagnosticPolicy
             $"Exact destination:{Environment.NewLine}{destination}{Environment.NewLine}{Environment.NewLine}" +
             "No full-screen image, chat, account name, or API key is collected. " +
             "After choosing Yes, focus Guild Wars 2 within 10 seconds so the cropped minimap can be captured.";
+    }
+}
+
+public sealed class VisibleMarkerDiagnosticSession : IDisposable
+{
+    private readonly object _gate = new();
+    private readonly CancellationTokenSource _lifetime = new();
+    private TaskCompletionSource? _current;
+    private DiagnosticPhase _phase;
+    private bool _stopping;
+    private bool _disposed;
+
+    public Task RunAsync(
+        Func<bool> confirm,
+        Func<CancellationToken, Task> capture)
+    {
+        ArgumentNullException.ThrowIfNull(confirm);
+        ArgumentNullException.ThrowIfNull(capture);
+
+        TaskCompletionSource completion;
+        lock (_gate)
+        {
+            if (_stopping || _disposed)
+            {
+                return Task.CompletedTask;
+            }
+
+            if (_current is not null)
+            {
+                return _current.Task;
+            }
+
+            completion = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            _current = completion;
+            _phase = DiagnosticPhase.Confirming;
+        }
+
+        bool confirmed;
+        try
+        {
+            confirmed = confirm();
+        }
+        catch (Exception exception)
+        {
+            Finish(completion, exception);
+            return completion.Task;
+        }
+
+        if (!confirmed)
+        {
+            Finish(completion);
+            return completion.Task;
+        }
+
+        CancellationToken token = default;
+        bool mayCapture;
+        lock (_gate)
+        {
+            mayCapture = ReferenceEquals(_current, completion) &&
+                !_stopping &&
+                !_disposed;
+            if (mayCapture)
+            {
+                _phase = DiagnosticPhase.Capturing;
+                token = _lifetime.Token;
+            }
+        }
+
+        if (!mayCapture)
+        {
+            Finish(completion);
+            return completion.Task;
+        }
+
+        Task captureTask;
+        try
+        {
+            captureTask = capture(token) ??
+                throw new InvalidOperationException("Diagnostic capture returned no task.");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            Finish(completion);
+            return completion.Task;
+        }
+        catch (Exception exception)
+        {
+            Finish(completion, exception);
+            return completion.Task;
+        }
+
+        _ = ObserveCaptureAsync(captureTask, completion, token);
+        return completion.Task;
+    }
+
+    public Task StopAsync()
+    {
+        Task waitForCapture;
+        bool cancel;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return Task.CompletedTask;
+            }
+
+            cancel = !_stopping;
+            _stopping = true;
+            waitForCapture = _phase == DiagnosticPhase.Capturing && _current is not null
+                ? _current.Task
+                : Task.CompletedTask;
+        }
+
+        if (cancel)
+        {
+            _lifetime.Cancel();
+        }
+
+        return waitForCapture;
+    }
+
+    public void Dispose()
+    {
+        Task waitForCapture = StopAsync();
+        try
+        {
+            waitForCapture.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            bool disposeLifetime;
+            lock (_gate)
+            {
+                disposeLifetime = !_disposed;
+                _disposed = true;
+            }
+
+            if (disposeLifetime)
+            {
+                _lifetime.Dispose();
+            }
+        }
+    }
+
+    private async Task ObserveCaptureAsync(
+        Task capture,
+        TaskCompletionSource completion,
+        CancellationToken token)
+    {
+        try
+        {
+            await capture.ConfigureAwait(false);
+            Finish(completion);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            Finish(completion);
+        }
+        catch (Exception exception)
+        {
+            Finish(completion, exception);
+        }
+    }
+
+    private void Finish(
+        TaskCompletionSource completion,
+        Exception? exception = null)
+    {
+        lock (_gate)
+        {
+            if (ReferenceEquals(_current, completion))
+            {
+                _current = null;
+                _phase = DiagnosticPhase.None;
+            }
+        }
+
+        if (exception is null)
+        {
+            completion.TrySetResult();
+        }
+        else
+        {
+            completion.TrySetException(exception);
+        }
+    }
+
+    private enum DiagnosticPhase
+    {
+        None,
+        Confirming,
+        Capturing
     }
 }

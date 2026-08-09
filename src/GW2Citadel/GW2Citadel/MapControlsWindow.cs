@@ -131,6 +131,10 @@ public sealed class MapControlsWindow : Window
             {
                 await _saveDiagnostic();
             }
+            catch (Exception exception)
+            {
+                diagnostic.ToolTip = $"Diagnostic did not complete: {exception.Message}";
+            }
             finally
             {
                 diagnostic.IsEnabled = true;
