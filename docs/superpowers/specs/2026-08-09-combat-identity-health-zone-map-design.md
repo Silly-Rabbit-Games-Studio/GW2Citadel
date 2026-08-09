@@ -1,8 +1,8 @@
-# GW2Citadel Combat Identity, Health, and Current Zone Map Design
+# GW2Citadel Complete Edition Design
 
 ## Goal
 
-Create a reversible GW2Citadel patch that corrects combat identity labels, separates NPCs and WvW siege, identifies actors attacking the local player, displays provider-supplied NPC health, and adds a low-resource top-down map for the current zone.
+Create GW2Citadel Complete Edition as a reversible update that corrects combat identity labels, separates NPCs and WvW siege, identifies actors attacking the local player, displays provider-supplied NPC health, adds a low-resource top-down map for the current zone, and safely maintains supported arcDPS providers.
 
 The patch must remain informational. It must not read undocumented game memory, inspect packets, automate input, reveal hidden actors, or estimate values that are not supplied by an approved data source.
 
@@ -16,8 +16,33 @@ The patch includes:
 - NPC and siege health fields when arcDPS supplies health state changes;
 - a current-zone top-down map driven by Mumble Link and official Guild Wars 2 map data;
 - a reversible patcher with backup, checksum validation, and restore support.
+- a user-approved add-on update manager for arcDPS, the bridge, healing, boons, and other explicitly supported providers.
 
 The patch does not claim to expose another actor's selected target. It does not manufacture NPC health or coordinates.
+
+## Complete Edition Update Manager
+
+Complete Edition checks for supported updates automatically but never silently replaces game DLLs. It presents the detected current version, trusted available version, source project, and verification status. Installation begins only after the user presses `Install Updates` and Guild Wars 2 is closed.
+
+Update rules:
+
+- locate Guild Wars 2 from the running `Gw2-64.exe` process, the last validated saved path, Windows installation records, launcher shortcuts, and known default install folders;
+- validate a discovered folder by its resolved path and expected Guild Wars 2 executable before using it;
+- select one unambiguous valid installation automatically, prompt when multiple valid installations exist, and provide a folder picker when none is detected;
+- avoid broad recursive scanning of entire drives;
+- use an allowlisted HTTPS source owned by the official add-on publisher;
+- never accept a download URL, release asset, or checksum from user-editable content, redirects to unapproved hosts, Discord messages, or repository issue text;
+- pin each provider to an explicit source definition maintained in signed/reviewed GW2Citadel source;
+- require a publisher checksum when one is available and always require a GW2Citadel release-manifest checksum for bundled compatibility patches;
+- download into a staging directory and verify file type, x64 architecture where applicable, expected exports, size limits, and SHA-256 before installation;
+- refuse to update while Guild Wars 2 or an affected provider is running;
+- create a timestamped backup of every replaced file;
+- install atomically and verify the installed hash;
+- restore the complete previous provider set if any update step fails;
+- retain a user-visible update history and restore action;
+- allow automatic update checks to be disabled, while keeping manual `Check for Updates` available.
+
+The updater may report an update as `Manual installation required` when a publisher does not provide a stable machine-verifiable download path. It must never weaken validation to force full automation.
 
 ## Data Sources and Trust Boundaries
 
@@ -166,6 +191,14 @@ Combines Mumble Link map state, coordinate conversion, official map metadata, ti
 
 Closes or refuses to run while GW2Citadel is active, validates the target version, creates a timestamped backup, validates patch hashes, installs atomically, verifies the result, and supports restoration. It never downloads executable code from an editable or user-supplied URL.
 
+### AddonUpdateManager
+
+Checks allowlisted publisher sources, compares trusted versions, stages and validates downloads, coordinates backups and atomic installation, records results, and rolls back the complete provider transaction on failure. Provider-specific discovery is isolated behind `IAddonUpdateSource` so one provider cannot alter another provider's trust rules.
+
+### GameInstallationLocator
+
+Finds and validates Guild Wars 2 installations without changing them. Detection precedence is: running `Gw2-64.exe`, last validated saved path, Windows installation records, launcher shortcuts, and known default folders. One valid result is selected automatically. Multiple results require a user choice, and no result opens a folder picker with validation. The locator does not recursively search entire drives.
+
 ## Error Handling
 
 - Invalid or incomplete agent data is ignored without crashing the event loop.
@@ -175,6 +208,9 @@ Closes or refuses to run while GW2Citadel is active, validates the target versio
 - API and tile failures retain cached data and show a non-blocking offline status.
 - Unsupported map coordinate transforms hide the player marker instead of placing it incorrectly.
 - The patcher stops before changing files if GW2Citadel is running, the expected original version is absent, or any checksum fails.
+- Add-on updates stop before changing files if Guild Wars 2 is running, a source redirects outside its allowlist, validation is incomplete, or the installed provider cannot be backed up.
+- An invalid or ambiguous Guild Wars 2 location prevents installation until a valid folder is selected.
+- A failed multi-provider update restores every provider changed by that update transaction.
 
 ## Testing
 
@@ -202,15 +238,22 @@ Automated tests must cover:
 - Tyrian time and phase transitions, including the time remaining until the next phase;
 - stale Mumble Link and API failures degrading safely;
 - patch install, checksum verification, backup, and restoration.
+- official-source allowlisting and redirect rejection for every supported add-on;
+- game-location discovery precedence, invalid-folder rejection, duplicate-result normalization, multiple-installation selection, and saved-path revalidation;
+- update checks producing `Update available`, `Up to date`, `Manual installation required`, and validation-error states;
+- staged DLL architecture/export/hash validation;
+- install refusal while Guild Wars 2 is running;
+- successful multi-provider update and complete rollback after an injected mid-transaction failure;
 
 Final validation includes a packaged Windows build and manual in-game checks in PvE, PvP, and WvW. Provider limitations must be stated in release notes.
 
 ## Release Outcome
 
-Publish the patch as a new GW2Citadel patch release with:
+Publish the update as **GW2Citadel Complete Edition v0.2.0** with:
 
 - the updated client package;
 - a standalone reversible patcher;
 - SHA-256 checksums;
 - release notes describing supported and unavailable data;
 - source-level patch details and third-party notices where required.
+- an add-on update-source manifest and user-facing update/restore instructions.
