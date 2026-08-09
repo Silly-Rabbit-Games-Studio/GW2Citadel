@@ -63,12 +63,41 @@ public sealed class MumbleLinkReader : IDisposable
         var mapId = contextLength >= MapIdContextOffset + sizeof(int)
             ? BinaryPrimitives.ReadInt32LittleEndian(snapshot.Slice(ContextOffset + MapIdContextOffset, sizeof(int)))
             : 0;
+        var hasCompassContext = contextLength >= 84;
+        var uiState = hasCompassContext ? ReadUInt32(snapshot, ContextOffset + 48) : 0;
+        var compassWidth = hasCompassContext ? ReadUInt16(snapshot, ContextOffset + 52) : (ushort)0;
+        var compassHeight = hasCompassContext ? ReadUInt16(snapshot, ContextOffset + 54) : (ushort)0;
+        var compassRotation = hasCompassContext ? ReadSingle(snapshot, ContextOffset + 56) : 0;
+        var playerContinentX = hasCompassContext ? ReadSingle(snapshot, ContextOffset + 60) : 0;
+        var playerContinentY = hasCompassContext ? ReadSingle(snapshot, ContextOffset + 64) : 0;
+        var mapCenterX = hasCompassContext ? ReadSingle(snapshot, ContextOffset + 68) : 0;
+        var mapCenterY = hasCompassContext ? ReadSingle(snapshot, ContextOffset + 72) : 0;
+        var mapScale = hasCompassContext ? ReadSingle(snapshot, ContextOffset + 76) : 0;
+        var processId = hasCompassContext ? ReadUInt32(snapshot, ContextOffset + 80) : 0;
 
-        return new MumbleState(true, uiTick, mapId, position, front);
+        return new MumbleState(
+            true,
+            uiTick,
+            mapId,
+            position,
+            front,
+            uiState,
+            compassWidth,
+            compassHeight,
+            compassRotation,
+            playerContinentX,
+            playerContinentY,
+            mapCenterX,
+            mapCenterY,
+            mapScale,
+            processId);
     }
 
     private static uint ReadUInt32(ReadOnlySpan<byte> source, int offset) =>
         BinaryPrimitives.ReadUInt32LittleEndian(source.Slice(offset, sizeof(uint)));
+
+    private static ushort ReadUInt16(ReadOnlySpan<byte> source, int offset) =>
+        BinaryPrimitives.ReadUInt16LittleEndian(source.Slice(offset, sizeof(ushort)));
 
     private static float ReadSingle(ReadOnlySpan<byte> source, int offset) =>
         BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(source.Slice(offset, sizeof(float))));

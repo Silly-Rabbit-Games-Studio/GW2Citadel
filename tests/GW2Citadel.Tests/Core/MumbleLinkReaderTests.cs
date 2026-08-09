@@ -35,6 +35,30 @@ public sealed class MumbleLinkReaderTests
     }
 
     [Fact]
+    public void ParseSnapshotReadsCompassContext()
+    {
+        var snapshot = new byte[1364];
+        WriteUInt32(snapshot, 0, 2);
+        WriteUInt32(snapshot, 4, 99);
+        WriteUInt32(snapshot, 1104, 84);
+        WriteUInt32(snapshot, 1108 + 48, 4);
+        WriteUInt16(snapshot, 1108 + 52, 300);
+        WriteUInt16(snapshot, 1108 + 54, 250);
+        WriteSingle(snapshot, 1108 + 56, 1.25f);
+        WriteSingle(snapshot, 1108 + 68, 204489f);
+        WriteUInt32(snapshot, 1108 + 80, 42);
+
+        MumbleState state = MumbleLinkReader.ParseSnapshot(snapshot);
+
+        Assert.Equal((ushort)300, state.CompassWidth);
+        Assert.Equal((ushort)250, state.CompassHeight);
+        Assert.Equal(1.25f, state.CompassRotation);
+        Assert.Equal(204489f, state.MapCenterX);
+        Assert.Equal(42u, state.ProcessId);
+        Assert.True(state.IsCompassTopRight);
+    }
+
+    [Fact]
     public void ParseSnapshotRejectsMapIdWhenContextIsTooShort()
     {
         var snapshot = new byte[1364];
@@ -57,6 +81,9 @@ public sealed class MumbleLinkReaderTests
 
     private static void WriteInt32(byte[] buffer, int offset, int value) =>
         Buffer.BlockCopy(BitConverter.GetBytes(value), 0, buffer, offset, sizeof(int));
+
+    private static void WriteUInt16(byte[] buffer, int offset, ushort value) =>
+        Buffer.BlockCopy(BitConverter.GetBytes(value), 0, buffer, offset, sizeof(ushort));
 
     private static void WriteSingle(byte[] buffer, int offset, float value) =>
         Buffer.BlockCopy(BitConverter.GetBytes(value), 0, buffer, offset, sizeof(float));
