@@ -157,24 +157,30 @@ public sealed class MapOverlayWindow : Window
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(5),
             Padding = new Thickness(8),
-            Margin = new Thickness(8),
-            MaxWidth = 270,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(6, 4, 6, 4),
+            MaxHeight = 135,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
             Visibility = Visibility.Collapsed,
-            Child = _informationText
+            Child = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = _informationText
+            }
         };
-        Panel.SetZIndex(_informationPanel, 3);
-        _mapLayer.Children.Add(_informationPanel);
 
         var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 180 });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.Children.Add(toolbar);
         Grid.SetRow(_mapLayer, 1);
         root.Children.Add(_mapLayer);
-        Grid.SetRow(_status, 2);
+        Grid.SetRow(_informationPanel, 2);
+        root.Children.Add(_informationPanel);
+        Grid.SetRow(_status, 3);
         _status.Background = new SolidColorBrush(Color.FromArgb(235, 22, 28, 37));
         _status.Padding = new Thickness(8, 5, 8, 5);
         root.Children.Add(_status);
