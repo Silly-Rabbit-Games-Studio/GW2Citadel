@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.MemoryMappedFiles;
 using System.Numerics;
+using System.Text;
+using System.Text.Json;
 
 namespace GW2Citadel.Core;
 
@@ -14,6 +16,8 @@ public sealed class MumbleLinkReader : IDisposable
     private const int ContextLengthOffset = 1104;
     private const int ContextOffset = 1108;
     private const int MapIdContextOffset = 28;
+    private const int IdentityOffset = 592;
+    private const int IdentityByteLength = 512;
 
     private readonly string _mappingName;
     private readonly TimeProvider _timeProvider;
@@ -116,6 +120,7 @@ public sealed class MumbleLinkReader : IDisposable
         var mapScale = float.IsFinite(rawMapScale) && rawMapScale > 0 ? rawMapScale : 0;
         var rawProcessId = hasGw2BaseContext ? ReadUInt32(snapshot, ContextOffset + 80) : 0;
         var processId = rawProcessId <= int.MaxValue ? rawProcessId : 0;
+        bool isCommander = ReadCommanderIdentity(snapshot);
 
         return new MumbleState(
             true,
@@ -136,7 +141,36 @@ public sealed class MumbleLinkReader : IDisposable
             mapType,
             shardId,
             instanceId,
-            buildId);
+            buildId,
+            isCommander);
+    }
+
+    private static bool ReadCommanderIdentity(ReadOnlySpan<byte> snapshot)
+    {
+        ReadOnlySpan<byte> identityBytes = snapshot.Slice(IdentityOffset, IdentityByteLength);
+        int length = 0;
+        while (length + 1 < identityBytes.Length &&
+               (identityBytes[length] != 0 || identityBytes[length + 1] != 0))
+        {
+            length += 2;
+        }
+
+        if (length == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            using JsonDocument identity = JsonDocument.Parse(
+                Encoding.Unicode.GetString(identityBytes[..length]));
+            return identity.RootElement.TryGetProperty("commander", out JsonElement commander) &&
+                   commander.ValueKind is JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static uint ReadUInt32(ReadOnlySpan<byte> source, int offset) =>

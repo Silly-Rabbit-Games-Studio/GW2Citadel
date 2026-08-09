@@ -11,6 +11,22 @@ public sealed class MarkerPresentationTests
     private static readonly DateTimeOffset Now =
         new(2026, 8, 9, 12, 0, 0, TimeSpan.Zero);
 
+    [Fact]
+    public void SelfCommanderPolicyUsesMumbleIdentityAndCommanderLayer()
+    {
+        var commander = new MumbleState(true, 1, 15, default, default, IsCommander: true);
+
+        Assert.True(SelfCommanderPresentationPolicy.ShouldShow(
+            commander,
+            new VisibleMarkerSettings(Enabled: true, Commanders: true)));
+        Assert.False(SelfCommanderPresentationPolicy.ShouldShow(
+            commander,
+            new VisibleMarkerSettings(Enabled: true, Commanders: false)));
+        Assert.False(SelfCommanderPresentationPolicy.ShouldShow(
+            commander with { IsConnected = false },
+            new VisibleMarkerSettings(Enabled: true, Commanders: true)));
+    }
+
     [Theory]
     [InlineData(MarkerKind.Commander, "#FF36C9")]
     [InlineData(MarkerKind.PartyAndSquad, "#28E8A2")]

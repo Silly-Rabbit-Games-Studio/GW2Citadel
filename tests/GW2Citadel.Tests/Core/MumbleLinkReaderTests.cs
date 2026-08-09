@@ -1,5 +1,6 @@
 using System;
 using System.IO.MemoryMappedFiles;
+using System.Text;
 using GW2Citadel.Core;
 using Xunit;
 
@@ -156,6 +157,19 @@ public sealed class MumbleLinkReaderTests
         Assert.Equal(160000u, state.BuildId);
         Assert.True(state.IsCompetitiveMap);
         Assert.Equal(new MumbleLocationKey(4242, 38, 7001, 91), state.LocationKey);
+    }
+
+    [Fact]
+    public void ParseSnapshotReadsActiveCommanderFromIdentityJson()
+    {
+        byte[] snapshot = LiveSnapshot(uiTick: 99, processId: 4242);
+        byte[] identity = Encoding.Unicode.GetBytes(
+            "{\"name\":\"Semimira\",\"commander\":true}\0");
+        Buffer.BlockCopy(identity, 0, snapshot, 592, identity.Length);
+
+        MumbleState state = MumbleLinkReader.ParseSnapshot(snapshot);
+
+        Assert.True(state.IsCommander);
     }
 
     [Fact]

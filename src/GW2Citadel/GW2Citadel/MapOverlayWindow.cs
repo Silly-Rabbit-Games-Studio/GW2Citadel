@@ -33,6 +33,7 @@ public sealed class MapOverlayWindow : Window
     private readonly TextBlock _south = MakeCompass("S");
     private readonly TextBlock _west = MakeCompass("W");
     private readonly Polygon _playerArrow;
+    private readonly Polygon _selfCommanderTag;
     private readonly Grid _mapLayer;
     private readonly object _markerStateGate = new();
     private readonly VisibleMarkerDiagnosticSession _diagnosticSession = new();
@@ -120,11 +121,24 @@ public sealed class MapOverlayWindow : Window
             IsHitTestVisible = false
         };
 
+        _selfCommanderTag = new Polygon
+        {
+            Points = new PointCollection([new Point(0, -15), new Point(12, 0), new Point(0, 15), new Point(-12, 0)]),
+            Fill = new SolidColorBrush(Color.FromRgb(255, 54, 201)),
+            Stroke = Brushes.Black,
+            StrokeThickness = 2,
+            Visibility = Visibility.Collapsed,
+            IsHitTestVisible = false,
+            ToolTip = "Your active Commander tag (Mumble Link)"
+        };
+
         _mapLayer = new Grid();
         _mapLayer.Children.Add(_mapCanvas);
         Panel.SetZIndex(_visibleMarkerCanvas, 1);
         _mapLayer.Children.Add(_visibleMarkerCanvas);
         _mapLayer.Children.Add(_playerArrow);
+        Panel.SetZIndex(_selfCommanderTag, 3);
+        _mapLayer.Children.Add(_selfCommanderTag);
         _mapLayer.Children.Add(_north);
         _mapLayer.Children.Add(_east);
         _mapLayer.Children.Add(_south);
@@ -229,6 +243,11 @@ public sealed class MapOverlayWindow : Window
             }
         }
 
+        _selfCommanderTag.Visibility = SelfCommanderPresentationPolicy.ShouldShow(
+            state,
+            Volatile.Read(ref _visibleMarkerSettings))
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         if (!IsVisible) return;
         _ = RefreshInformationAsync();
         if (locationChanged)
@@ -375,6 +394,8 @@ public sealed class MapOverlayWindow : Window
     {
         _playerArrow.HorizontalAlignment = HorizontalAlignment.Center;
         _playerArrow.VerticalAlignment = VerticalAlignment.Center;
+        _selfCommanderTag.HorizontalAlignment = HorizontalAlignment.Center;
+        _selfCommanderTag.VerticalAlignment = VerticalAlignment.Center;
         _north.HorizontalAlignment = HorizontalAlignment.Center; _north.VerticalAlignment = VerticalAlignment.Top;
         _south.HorizontalAlignment = HorizontalAlignment.Center; _south.VerticalAlignment = VerticalAlignment.Bottom;
         _east.HorizontalAlignment = HorizontalAlignment.Right; _east.VerticalAlignment = VerticalAlignment.Center;

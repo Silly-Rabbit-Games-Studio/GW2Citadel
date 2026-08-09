@@ -27,7 +27,8 @@ public readonly record struct MumbleState(
     uint MapType = 0,
     uint ShardId = 0,
     uint InstanceId = 0,
-    uint BuildId = 0)
+    uint BuildId = 0,
+    bool IsCommander = false)
 {
     public float X => AvatarPosition.X;
     public float Y => AvatarPosition.Y;
