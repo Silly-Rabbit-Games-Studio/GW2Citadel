@@ -8,7 +8,10 @@ public enum MarkerKind
     Commander,
     PartyAndSquad,
     Mentor,
-    SquadMarker
+    SquadMarker,
+    TeamRed,
+    TeamGreen,
+    TeamBlue
 }
 
 public enum MarkerCaptureRate { Low, Balanced, Smooth }

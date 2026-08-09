@@ -658,6 +658,7 @@ public sealed class MapOverlayWindow : Window
                     new Point(7, 14), new Point(0, 7)])
             },
             MarkerKind.PartyAndSquad => new Ellipse(),
+            MarkerKind.TeamRed or MarkerKind.TeamGreen or MarkerKind.TeamBlue => new Ellipse(),
             MarkerKind.Mentor => new Polygon
             {
                 Points = new PointCollection([
@@ -1089,6 +1090,7 @@ public static class VisibleMarkerPresentationPolicy
         MarkerKind.PartyAndSquad => settings.PartyAndSquad,
         MarkerKind.Mentor => settings.Mentors,
         MarkerKind.SquadMarker => settings.SquadMarkers,
+        MarkerKind.TeamRed or MarkerKind.TeamGreen or MarkerKind.TeamBlue => settings.PartyAndSquad,
         _ => false
     };
 
@@ -1098,6 +1100,9 @@ public static class VisibleMarkerPresentationPolicy
         MarkerKind.PartyAndSquad => "#28E8A2",
         MarkerKind.Mentor => "#FFC12B",
         MarkerKind.SquadMarker => "#3F78FF",
+        MarkerKind.TeamRed => "#E84646",
+        MarkerKind.TeamGreen => "#40D681",
+        MarkerKind.TeamBlue => "#4A91FF",
         _ => "#5CC984"
     };
 
@@ -1107,6 +1112,9 @@ public static class VisibleMarkerPresentationPolicy
         MarkerKind.PartyAndSquad => "Party / squad member",
         MarkerKind.Mentor => "Mentor tag",
         MarkerKind.SquadMarker => "Squad map marker",
+        MarkerKind.TeamRed => "Red team marker",
+        MarkerKind.TeamGreen => "Green team marker",
+        MarkerKind.TeamBlue => "Blue team marker",
         _ => "Friendly marker"
     };
 

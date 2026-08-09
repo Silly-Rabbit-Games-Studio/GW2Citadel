@@ -18,7 +18,12 @@ public sealed class MarkerRecognizer
 
     public IReadOnlyList<RecognizedMarker> Recognize(
         PixelFrame frame,
-        VisibleMarkerSettings settings)
+        VisibleMarkerSettings settings) => Recognize(frame, settings, MapMode.Pve);
+
+    public IReadOnlyList<RecognizedMarker> Recognize(
+        PixelFrame frame,
+        VisibleMarkerSettings settings,
+        MapMode mode)
     {
         ArgumentNullException.ThrowIfNull(frame);
         ArgumentNullException.ThrowIfNull(settings);
@@ -31,12 +36,14 @@ public sealed class MarkerRecognizer
         int pixelCount = checked(frame.Width * frame.Height);
         bool[] candidates = ArrayPool<bool>.Shared.Rent(pixelCount);
         double[] colorScores = ArrayPool<double>.Shared.Rent(pixelCount);
+        byte[] colorFamilies = ArrayPool<byte>.Shared.Rent(pixelCount);
         bool[] visited = ArrayPool<bool>.Shared.Rent(pixelCount);
         int[] queue = ArrayPool<int>.Shared.Rent(pixelCount);
         try
         {
             Array.Clear(candidates, 0, pixelCount);
             Array.Clear(colorScores, 0, pixelCount);
+            Array.Clear(colorFamilies, 0, pixelCount);
             Array.Clear(visited, 0, pixelCount);
 
             ReadOnlySpan<uint> pixels = frame.Pixels.Span;
@@ -47,6 +54,7 @@ public sealed class MarkerRecognizer
                 {
                     candidates[index] = true;
                     colorScores[index] = ColorScore(color);
+                    colorFamilies[index] = CompetitiveColorFamily(color);
                 }
             }
 
@@ -64,10 +72,11 @@ public sealed class MarkerRecognizer
                     index,
                     candidates,
                     colorScores,
+                    colorFamilies,
                     visited,
                     queue);
 
-                RecognizedMarker? marker = Classify(component, frame.Width, frame.Height, settings);
+                RecognizedMarker? marker = Classify(component, frame.Width, frame.Height, settings, mode);
                 if (marker is { Confidence: >= MinimumConfidence } recognized)
                 {
                     markers.Add(recognized);
@@ -80,6 +89,7 @@ public sealed class MarkerRecognizer
         {
             ArrayPool<bool>.Shared.Return(candidates, clearArray: true);
             ArrayPool<double>.Shared.Return(colorScores, clearArray: true);
+            ArrayPool<byte>.Shared.Return(colorFamilies, clearArray: true);
             ArrayPool<bool>.Shared.Return(visited, clearArray: true);
             ArrayPool<int>.Shared.Return(queue, clearArray: true);
         }
@@ -89,7 +99,8 @@ public sealed class MarkerRecognizer
         MarkerComponent component,
         int frameWidth,
         int frameHeight,
-        VisibleMarkerSettings settings)
+        VisibleMarkerSettings settings,
+        MapMode mode)
     {
         int width = component.MaxX - component.MinX + 1;
         int height = component.MaxY - component.MinY + 1;
@@ -146,6 +157,16 @@ public sealed class MarkerRecognizer
             return null;
         }
 
+        MarkerKind resolvedKind = best.Value.Kind;
+        if (resolvedKind == MarkerKind.PartyAndSquad && mode is MapMode.Wvw or MapMode.Pvp)
+        {
+            resolvedKind = CompetitiveDotKind(component, mode);
+            if (resolvedKind == MarkerKind.PartyAndSquad)
+            {
+                return null;
+            }
+        }
+
         double confidence = Math.Clamp(
             (0.30 * (component.ColorScoreTotal / component.Area)) +
             (0.55 * best.Value.ShapeScore) +
@@ -153,7 +174,7 @@ public sealed class MarkerRecognizer
             0,
             1);
         return new RecognizedMarker(
-            best.Value.Kind,
+            resolvedKind,
             new ScreenPoint(
                 component.SumX / (double)component.Area,
                 component.SumY / (double)component.Area),
@@ -226,6 +247,7 @@ public sealed class MarkerRecognizer
         int seed,
         bool[] candidates,
         double[] colorScores,
+        byte[] colorFamilies,
         bool[] visited,
         int[] queue)
     {
@@ -245,6 +267,9 @@ public sealed class MarkerRecognizer
             0,
             0,
             0,
+            0,
+            0,
+            0,
             0);
 
         while (head < tail)
@@ -252,7 +277,7 @@ public sealed class MarkerRecognizer
             int index = queue[head++];
             int x = index % width;
             int y = index / width;
-            component = component.Add(x, y, colorScores[index]);
+            component = component.Add(x, y, colorScores[index], colorFamilies[index]);
 
             for (int deltaY = -1; deltaY <= 1; deltaY++)
             {
@@ -375,6 +400,23 @@ public sealed class MarkerRecognizer
         return Math.Min(saturationScore, valueScore);
     }
 
+    private static byte CompetitiveColorFamily(HsvColor color)
+    {
+        if (color.Hue <= 28 || color.Hue >= 342) return 1;
+        if (color.Hue is >= 90 and <= 170) return 2;
+        if (color.Hue is >= 185 and <= 255) return 3;
+        return 0;
+    }
+
+    private static MarkerKind CompetitiveDotKind(MarkerComponent component, MapMode mode)
+    {
+        int threshold = Math.Max(1, (int)Math.Ceiling(component.Area * 0.70));
+        if (component.RedPixels >= threshold) return MarkerKind.TeamRed;
+        if (component.BluePixels >= threshold) return MarkerKind.TeamBlue;
+        if (mode == MapMode.Wvw && component.GreenPixels >= threshold) return MarkerKind.TeamGreen;
+        return MarkerKind.PartyAndSquad;
+    }
+
     private static HsvColor ToHsv(uint color)
     {
         double red = ((color >> 16) & 0xff) / 255d;
@@ -421,6 +463,9 @@ public sealed class MarkerRecognizer
         long SumX,
         long SumY,
         double ColorScoreTotal,
+        int RedPixels,
+        int GreenPixels,
+        int BluePixels,
         double DiamondSilhouette,
         double DotSilhouette,
         double StarSilhouette,
@@ -429,7 +474,8 @@ public sealed class MarkerRecognizer
         public MarkerComponent Add(
             int x,
             int y,
-            double colorScore) =>
+            double colorScore,
+            byte colorFamily) =>
             new(
                 Area + 1,
                 Math.Min(MinX, x),
@@ -439,6 +485,9 @@ public sealed class MarkerRecognizer
                 SumX + x,
                 SumY + y,
                 ColorScoreTotal + colorScore,
+                RedPixels + (colorFamily == 1 ? 1 : 0),
+                GreenPixels + (colorFamily == 2 ? 1 : 0),
+                BluePixels + (colorFamily == 3 ? 1 : 0),
                 DiamondSilhouette,
                 DotSilhouette,
                 StarSilhouette,

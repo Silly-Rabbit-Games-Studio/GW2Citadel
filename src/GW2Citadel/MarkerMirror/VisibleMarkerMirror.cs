@@ -165,7 +165,8 @@ public sealed class VisibleMarkerMirror : IDisposable
                 return SetEmptySnapshot(MarkerMirrorStatus.Calibrating, now, state.LocationKey);
             }
 
-            IReadOnlyList<RecognizedMarker> recognized = _recognizer.Recognize(frame, settings);
+            MapMode mode = mapMetadata is null ? MapMode.Pve : MapModeClassifier.Classify(mapMetadata);
+            IReadOnlyList<RecognizedMarker> recognized = _recognizer.Recognize(frame, settings, mode);
             ImmutableArray<MirroredMarker> confirmed = ConfirmAndMap(recognized, frame, playerAnchor);
             _snapshot = new MarkerMirrorSnapshot(
                 MarkerMirrorStatus.Ready,

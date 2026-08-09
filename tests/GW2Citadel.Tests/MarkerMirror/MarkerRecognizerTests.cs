@@ -13,6 +13,7 @@ public sealed class MarkerRecognizerTests
     private const uint PartyGreen = 0xff28e8a2;
     private const uint MentorGold = 0xffffc12b;
     private const uint SquadBlue = 0xff3f78ff;
+    private const uint TeamRed = 0xffef493d;
 
     [Fact]
     public void RecognizeReturnsEnabledFriendlyMarkerShapesWithBoundedConfidence()
@@ -92,6 +93,35 @@ public sealed class MarkerRecognizerTests
             new VisibleMarkerSettings());
 
         Assert.Empty(markers);
+    }
+
+    [Theory]
+    [InlineData(MapMode.Wvw, TeamRed, MarkerKind.TeamRed)]
+    [InlineData(MapMode.Wvw, PartyGreen, MarkerKind.TeamGreen)]
+    [InlineData(MapMode.Wvw, SquadBlue, MarkerKind.TeamBlue)]
+    [InlineData(MapMode.Pvp, TeamRed, MarkerKind.TeamRed)]
+    [InlineData(MapMode.Pvp, SquadBlue, MarkerKind.TeamBlue)]
+    public void RecognizeClassifiesCompetitiveTeamDots(MapMode mode, uint color, MarkerKind expected)
+    {
+        PixelFrame frame = Frame(pixels => DrawDot(pixels, 22, 8, 2, color));
+
+        IReadOnlyList<RecognizedMarker> markers = new MarkerRecognizer().Recognize(
+            frame,
+            new VisibleMarkerSettings(Enabled: true),
+            mode);
+
+        Assert.Equal(expected, Assert.Single(markers).Kind);
+    }
+
+    [Fact]
+    public void RecognizeDoesNotTreatGreenDotAsPvpTeam()
+    {
+        PixelFrame frame = Frame(pixels => DrawDot(pixels, 22, 8, 2, PartyGreen));
+
+        Assert.Empty(new MarkerRecognizer().Recognize(
+            frame,
+            new VisibleMarkerSettings(Enabled: true),
+            MapMode.Pvp));
     }
 
     [Fact]
