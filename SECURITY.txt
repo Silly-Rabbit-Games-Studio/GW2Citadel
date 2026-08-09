@@ -2,7 +2,9 @@ GW2Citadel Security and Distribution Notes
 
 Official origin
 ---------------
-Only use https://github.com/gameforgecollective/GW2Citadel. The visible-marker preview manifest rejects replacement repository URLs and requires a 64-character SHA-256 for every release artifact. This local preview is not digitally code-signed, so Windows or antivirus reputation warnings remain possible.
+Only use https://github.com/gameforgecollective/GW2Citadel over standard HTTPS port 443. The visible-marker preview manifest rejects replacement hosts, paths, schemes, and nonstandard ports and requires a 64-character SHA-256 for every release artifact. Before any URL, version, or artifact hash is trusted, its detached ECDSA P-256/SHA-256 signature must validate against the bundled preview public certificate and pinned certificate hash. The private release key is not distributed.
+
+This signature provides preview-publisher manifest authentication only. It is separate from Windows Authenticode. The application and ZIP are not Authenticode-signed, so Windows or antivirus reputation warnings remain possible.
 
 Local capture and privacy
 -------------------------
@@ -10,15 +12,15 @@ Visible Marker Mirror is opt-in and processes a cropped Guild Wars 2 minimap loc
 
 Update and installation boundary
 --------------------------------
-An updater session checks at startup and every 20 minutes with a single-flight lock. A newer package may enter private local staging only after fixed-origin and SHA-256 validation. Network, manifest, or hash failure leaves the current installation untouched. Staging is not installation.
+The WPF application owns the updater coordinator. It checks immediately at startup and anchors later check start times to an exact 20-minute cadence; a single-flight gate skips overlaps, and the coordinator stops with GW2Citadel. A newer package may enter private local staging only after signature, fixed-origin, and SHA-256 validation. Network, signature, manifest, or hash failure leaves the current installation untouched. Staging is not installation.
 
-No DLL or application file is replaced while the Guild Wars 2 launcher, Guild Wars 2, or GW2Citadel is active. Installation creates a recoverable backup, verifies extracted and installed file hashes, repairs only disposable marker-cache data when its schema is incompatible, and rolls back on post-install failure.
+No DLL or application file is replaced while the Guild Wars 2 launcher, Guild Wars 2, or GW2Citadel is active. After GW2Citadel closes, a separate helper may process an already verified pending plan only after the closed-process gate passes. The pending plan retains a signed-manifest snapshot; the helper re-verifies its detached signature and reauthorizes package/provider hashes, version direction, all eight component names, target scopes, and relative paths. It rejects unsigned or injected plans, downgrades, path traversal, and reparse-point/junction escapes. Application and provider installation creates recoverable backups, verifies staged and installed file hashes, repairs only disposable marker-cache data when its schema is incompatible, and rolls back on post-install failure.
 
 ArenaNet-owned files are read-only. GW2Citadel never writes Gw2-64.exe, Gw2.exe, .dat files, or ArenaNet package files. Only the official Guild Wars 2 launcher updates the game. A detected game-build change pauses add-on installation until launcher/game processes are closed and the full compatibility set validates.
 
 arcDPS and provider compatibility
 ---------------------------------
-The updater may read deltaConnected's official d3d11.dll.version and MD5 metadata to detect change, but MD5 never authorizes installation. Downloaded content is not executed during verification. An exact SHA-256 is required for arcDPS, arcdps_bridge, the healing provider, the boon provider, and Extras in one manifest entry before any set is staged.
+The updater may read deltaConnected's official d3d11.dll.version and MD5 metadata to detect change, but MD5 never authorizes installation. Downloaded content is not executed during verification. One manifest entry must supply exact SHA-256 values for all eight coordinated components before any set is staged: arcDPS, arcdps_bridge, the healing provider, the boon provider, Extras, the Citadel client, recognition data, and marker-cache schema.
 
 The retained bridge repair is arcdps_bridge v1.0.4 with SHA-256 FEEF82565BCA5F0ED72B3CB7C997C9D3BF70F8522E1BA4A6450A9E3B55BC2BA4. No other provider download or hash is approved in this preview manifest. Unlisted builds remain Compatibility Pending instead of being installed.
 

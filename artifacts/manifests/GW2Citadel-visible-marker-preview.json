@@ -1,8 +1,13 @@
 ﻿{
     "manifestVersion":  1,
+    "signature":  {
+                      "algorithm":  "ECDSA_P256_SHA256",
+                      "publicKeySha256":  "54A83EC0A3614FCCE02029AFE0CC58ECA85BD85392E70B92D31DA35143462638",
+                      "detachedSignature":  "GW2Citadel-visible-marker-preview.json.sig"
+                  },
     "repositoryOrigin":  "https://github.com/gameforgecollective/GW2Citadel",
     "updateFeedUrl":  "https://github.com/gameforgecollective/GW2Citadel/releases/latest/download/GW2Citadel-visible-marker-preview.json",
-    "installedVersion":  "0.2.0-preview.4",
+    "installedVersion":  "0.2.0-preview.5",
     "channel":  "preview",
     "published":  false,
     "schedule":  {
@@ -11,14 +16,14 @@
                      "singleFlight":  true
                  },
     "release":  {
-                    "version":  "0.2.0-preview.4",
-                    "downloadUrl":  "https://github.com/gameforgecollective/GW2Citadel/releases/download/v0.2.0-preview.4/GW2Citadel-Visible-Marker-Mirror-v0.2.0-preview.4-win-x64.zip",
+                    "version":  "0.2.0-preview.5",
+                    "downloadUrl":  "https://github.com/gameforgecollective/GW2Citadel/releases/download/v0.2.0-preview.5/GW2Citadel-Visible-Marker-Mirror-v0.2.0-preview.5-win-x64.zip",
                     "artifacts":  [
                                       {
-                                          "name":  "GW2Citadel-Visible-Marker-Mirror-v0.2.0-preview.4-win-x64.zip",
+                                          "name":  "GW2Citadel-Visible-Marker-Mirror-v0.2.0-preview.5-win-x64.zip",
                                           "kind":  "windows-preview-zip",
-                                          "localPath":  "artifacts/preview/GW2Citadel-Visible-Marker-Mirror-v0.2.0-preview.4-win-x64.zip",
-                                          "sha256":  "3E9E441BDB3313F28D25D9295CD186F6572E4023E986DA45C92BC00ED2583A00"
+                                          "localPath":  "artifacts/preview/GW2Citadel-Visible-Marker-Mirror-v0.2.0-preview.5-win-x64.zip",
+                                          "sha256":  "FE03A80D481D5902B001C3A0F361A628C686619A1C0106BB925D5CEC1AF69295"
                                       }
                                   ]
                 },

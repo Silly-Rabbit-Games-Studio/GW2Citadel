@@ -2,12 +2,33 @@ using System;
 using System.CodeDom.Compiler;
 using System.Diagnostics;
 using System.Windows;
+using GW2Citadel.Updates;
 
 namespace GW2Citadel;
 
 public class App : Application
 {
 	private bool _contentLoaded;
+	private UpdateApplicationLifetime? _updates;
+
+	protected override void OnStartup(StartupEventArgs e)
+	{
+		base.OnStartup(e);
+		_updates = UpdateApplicationLifetime.CreateDefault();
+		_updates.Start();
+	}
+
+	protected override void OnExit(ExitEventArgs e)
+	{
+		try
+		{
+			_updates?.StopAndLaunchInstallerAsync().GetAwaiter().GetResult();
+		}
+		finally
+		{
+			base.OnExit(e);
+		}
+	}
 
 	[DebuggerNonUserCode]
 	[GeneratedCode("PresentationBuildTasks", "9.0.18.0")]

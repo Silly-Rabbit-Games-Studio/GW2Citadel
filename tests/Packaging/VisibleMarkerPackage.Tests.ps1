@@ -4,6 +4,7 @@ $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $repairScript = Join-Path $repoRoot 'GW2Citadel-Self-Repair.ps1'
 $knownBridgeHash = 'FEEF82565BCA5F0ED72B3CB7C997C9D3BF70F8522E1BA4A6450A9E3B55BC2BA4'
 $knownBridgePayload = Join-Path $repoRoot 'patches\arcdps-bridge-v1.0.4-shutdown-fix\arcdps_bridge.dll'
+$publicSigningKeyPath = Join-Path $repoRoot 'trust\visible-marker-preview-signing-public.cer'
 
 . $repairScript -LibraryMode
 $previewManifestPath = Join-Path $repoRoot 'artifacts\manifests\GW2Citadel-visible-marker-preview.json'
@@ -59,6 +60,44 @@ Describe 'Visible marker preview manifest trust boundary' {
         (Test-GW2CitadelManifest -Manifest $manifest) | Should Be $false
     }
 
+    It 'rejects nonstandard HTTPS ports even on the exact GitHub host and path' {
+        $manifest = Read-GW2CitadelManifest -Path $previewManifestPath
+        $manifest.updateFeedUrl = 'https://github.com:444/gameforgecollective/GW2Citadel/releases/latest/download/manifest.json'
+
+        (Test-GW2CitadelManifest -Manifest $manifest) | Should Be $false
+        (Test-GW2CitadelRepositoryUrl -Url 'https://github.com:444/gameforgecollective/GW2Citadel/releases') | Should Be $false
+    }
+
+    It 'verifies the detached signature with the pinned preview public key and rejects tampering' {
+        $signaturePath = "$previewManifestPath.sig"
+        (Test-GW2CitadelManifestSignature -ManifestPath $previewManifestPath -SignaturePath $signaturePath -PublicKeyPath $publicSigningKeyPath) | Should Be $true
+
+        $tampered = Join-Path $TestDrive 'tampered-manifest.json'
+        [IO.File]::WriteAllBytes($tampered, [IO.File]::ReadAllBytes($previewManifestPath) + [byte[]](32))
+        { Assert-GW2CitadelManifestSignature -ManifestPath $tampered -SignaturePath $signaturePath -PublicKeyPath $publicSigningKeyPath } | Should Throw
+        { Get-GW2CitadelVerifiedManifest -ManifestPath $previewManifestPath -SignaturePath (Join-Path $TestDrive 'missing.sig') -PublicKeyPath $publicSigningKeyPath } | Should Throw
+    }
+
+    It 'accepts only safe manifest-defined target scopes and relative paths for all eight components' {
+        $manifest = Read-GW2CitadelManifest -Path $previewManifestPath
+        $set = New-CompleteCompatibilitySet
+        $targets = @{
+            arcDPS = @('game', 'd3d11.dll'); bridge = @('game', 'arcdps_bridge.dll')
+            healing = @('game', 'bin64\healing.dll'); boon = @('game', 'bin64\boon.dll')
+            extras = @('game', 'bin64\extras.dll'); citadelClient = @('install', 'GW2Citadel.dll')
+            recognitionData = @('data', 'marker-cache\recognition\approved.bin'); cacheSchema = @('data', 'marker-cache\cache-schema.json')
+        }
+        foreach ($component in $set.components) {
+            $component | Add-Member -NotePropertyName scope -NotePropertyValue $targets[$component.name][0]
+            $component | Add-Member -NotePropertyName relativePath -NotePropertyValue $targets[$component.name][1]
+        }
+        $manifest.compatibilitySets = @($set)
+        (Test-GW2CitadelManifest -Manifest $manifest) | Should Be $true
+
+        ($set.components | Where-Object name -eq 'healing').relativePath = '..\outside.dll'
+        (Test-GW2CitadelManifest -Manifest $manifest) | Should Be $false
+    }
+
     It 'matches the local preview ZIP digest and validates every extracted package file' {
         $manifest = Read-GW2CitadelManifest -Path $previewManifestPath
         $artifact = @($manifest.release.artifacts | Where-Object { $_.name -like '*.zip' }) | Select-Object -First 1
@@ -97,14 +136,23 @@ Describe 'Updater scheduler and staging' {
         }
     }
 
-    It 'runs one immediate check and waits exactly twenty minutes before the next' {
+    It 'anchors scheduler starts to twenty-minute boundaries rather than check completion' {
         $script:checkCount = 0
         $script:waits = @()
-        Start-GW2CitadelUpdateScheduler -MaximumChecks 2 -CheckAction { $script:checkCount++ } -WaitAction { param($duration) $script:waits += $duration }
+        $script:clockValues = @(
+            [datetimeoffset]'2026-08-09T12:00:00Z',
+            [datetimeoffset]'2026-08-09T12:07:00Z',
+            [datetimeoffset]'2026-08-09T12:20:00Z'
+        )
+        Start-GW2CitadelUpdateScheduler -MaximumChecks 2 -CheckAction { $script:checkCount++ } -WaitAction { param($duration) $script:waits += $duration } -ClockAction {
+            $value = $script:clockValues[0]
+            $script:clockValues = @($script:clockValues | Select-Object -Skip 1)
+            return $value
+        }
 
         $script:checkCount | Should Be 2
         $script:waits.Count | Should Be 1
-        $script:waits[0] | Should Be ([timespan]::FromMinutes(20))
+        $script:waits[0] | Should Be ([timespan]::FromMinutes(13))
     }
 
     It 'stages only a newer package whose SHA-256 matches' {
@@ -230,6 +278,76 @@ Describe 'Updater scheduler and staging' {
 
         (Get-FileHash -LiteralPath (Join-Path $install 'GW2Citadel.dll') -Algorithm SHA256).Hash | Should Be $oldDllHash
     }
+
+    It 'installs a pending Citadel plan only in a closed-process window' {
+        $manifest = Read-GW2CitadelManifest -Path $previewManifestPath
+        $artifact = $manifest.release.artifacts[0]
+        $archive = Join-Path $repoRoot $artifact.localPath
+        $plan = Join-Path $TestDrive 'pending-update.json'
+        [ordered]@{
+            packagePath = $archive
+            packageSha256 = $artifact.sha256
+            version = $manifest.release.version
+        } | ConvertTo-Json | Set-Content -LiteralPath $plan -Encoding UTF8
+
+        { Install-GW2CitadelPendingUpdate -PendingPlanPath $plan -CurrentVersion '0.2.0-preview.4' -InstallRoot (Join-Path $TestDrive 'pending-refused') -BackupRoot (Join-Path $TestDrive 'pending-refused-backup') -RunningProcessNames @('GW2Citadel') } | Should Throw
+        { Install-GW2CitadelPendingUpdate -PendingPlanPath $plan -CurrentVersion '0.2.0-preview.4' -InstallRoot (Join-Path $TestDrive 'pending-unsigned') -BackupRoot (Join-Path $TestDrive 'pending-unsigned-backup') -RunningProcessNames @() } | Should Throw
+        [ordered]@{
+            packagePath = $archive
+            packageSha256 = $artifact.sha256
+            version = $manifest.release.version
+            manifestPath = $previewManifestPath
+            signaturePath = "$previewManifestPath.sig"
+            providerEntries = @()
+        } | ConvertTo-Json | Set-Content -LiteralPath $plan -Encoding UTF8
+        { Install-GW2CitadelPendingUpdate -PendingPlanPath $plan -CurrentVersion $manifest.release.version -InstallRoot (Join-Path $TestDrive 'pending-downgrade') -DataRoot (Join-Path $TestDrive 'pending-data') -RunningProcessNames @() } | Should Throw
+        $result = Install-GW2CitadelPendingUpdate -PendingPlanPath $plan -CurrentVersion '0.2.0-preview.4' -InstallRoot (Join-Path $TestDrive 'pending-install') -BackupRoot (Join-Path $TestDrive 'pending-backup') -DataRoot (Join-Path $TestDrive 'pending-data') -RunningProcessNames @()
+
+        $result.Status | Should Be 'Installed'
+        (Test-Path -LiteralPath $plan) | Should Be $false
+    }
+
+    It 'rejects provider entries that are not authorized by the signed pending manifest' {
+        $staged = Join-Path $TestDrive 'unauthorized-provider.dll'
+        $target = Join-Path $TestDrive 'unauthorized-target.dll'
+        Set-Content -LiteralPath $staged -Value 'not in signed manifest'
+        $plan = Join-Path $TestDrive 'unauthorized-provider-plan.json'
+        [ordered]@{
+            version = '0.2.0-preview.5'
+            packagePath = $null
+            packageSha256 = $null
+            manifestPath = $previewManifestPath
+            signaturePath = "$previewManifestPath.sig"
+            gameBuild = '1.2.3.4'
+            gamePath = (Join-Path $TestDrive 'fake-game')
+            providerEntries = @([ordered]@{ name = 'bridge'; stagedPath = $staged; targetPath = $target; sha256 = (Get-FileHash $staged -Algorithm SHA256).Hash })
+        } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $plan -Encoding UTF8
+
+        { Install-GW2CitadelPendingUpdate -PendingPlanPath $plan -CurrentVersion '0.2.0-preview.5' -InstallRoot (Join-Path $TestDrive 'pending-auth-install') -DataRoot (Join-Path $TestDrive 'pending-auth-data') -RunningProcessNames @() } | Should Throw
+        (Test-Path -LiteralPath $target) | Should Be $false
+    }
+
+    It 'rolls back provider DLL replacements when any later provider write fails' {
+        $staged = Join-Path $TestDrive 'provider-staged'
+        $targets = Join-Path $TestDrive 'provider-targets'
+        New-Item -ItemType Directory -Path $staged, $targets -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $staged 'bridge.dll') -Value 'new bridge'
+        Set-Content -LiteralPath (Join-Path $staged 'healing.dll') -Value 'new healing'
+        Set-Content -LiteralPath (Join-Path $targets 'bridge.dll') -Value 'old bridge'
+        Set-Content -LiteralPath (Join-Path $targets 'healing.dll') -Value 'old healing'
+        $oldBridge = (Get-FileHash -LiteralPath (Join-Path $targets 'bridge.dll') -Algorithm SHA256).Hash
+        $entries = @(
+            [pscustomobject]@{ stagedPath = (Join-Path $staged 'bridge.dll'); targetPath = (Join-Path $targets 'bridge.dll'); sha256 = (Get-FileHash -LiteralPath (Join-Path $staged 'bridge.dll') -Algorithm SHA256).Hash },
+            [pscustomobject]@{ stagedPath = (Join-Path $staged 'healing.dll'); targetPath = (Join-Path $targets 'healing.dll'); sha256 = (Get-FileHash -LiteralPath (Join-Path $staged 'healing.dll') -Algorithm SHA256).Hash }
+        )
+        $locked = [IO.File]::Open((Join-Path $targets 'healing.dll'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        try {
+            { Install-GW2CitadelProviderSet -Entries $entries -BackupRoot (Join-Path $TestDrive 'provider-backups') -RunningProcessNames @() } | Should Throw
+        }
+        finally { $locked.Dispose() }
+
+        (Get-FileHash -LiteralPath (Join-Path $targets 'bridge.dll') -Algorithm SHA256).Hash | Should Be $oldBridge
+    }
 }
 
 Describe 'arcDPS and provider compatibility gate' {
@@ -271,6 +389,20 @@ Describe 'arcDPS and provider compatibility gate' {
         (Test-GW2CitadelCompatibilitySet -Set $set -ObservedHashes $observed) | Should Be $false
     }
 
+    It 'rejects duplicate or extra entries instead of accepting more than the exact eight components' {
+        $set = New-CompleteCompatibilitySet
+        $observed = @{
+            arcDPS = ('A' * 64); bridge = $knownBridgeHash; healing = ('B' * 64); boon = ('C' * 64)
+            extras = ('D' * 64); citadelClient = ('E' * 64); recognitionData = ('F' * 64); cacheSchema = ('0' * 64)
+        }
+        $set.components += [pscustomobject]@{ name = 'bridge'; sha256 = $knownBridgeHash }
+        (Test-GW2CitadelCompatibilitySet -Set $set -ObservedHashes $observed) | Should Be $false
+
+        $set = New-CompleteCompatibilitySet
+        $set.components += [pscustomobject]@{ name = 'unknownProvider'; sha256 = ('9' * 64) }
+        (Test-GW2CitadelCompatibilitySet -Set $set -ObservedHashes $observed) | Should Be $false
+    }
+
     It 'does not stage when an exact arcDPS entry lacks any provider in the set' {
         $set = New-CompleteCompatibilitySet
         $set.components = @($set.components | Where-Object { $_.name -ne 'healing' })
@@ -309,6 +441,71 @@ Describe 'arcDPS and provider compatibility gate' {
         $result.CanStage | Should Be $true
         $result.Status | Should Be 'Verified for staging'
     }
+
+    It 'runs the production eight-component hash orchestration and stages the exact set' {
+        $sourceRoot = Join-Path $TestDrive 'orchestration-sources'
+        New-Item -ItemType Directory -Path $sourceRoot -Force | Out-Null
+        $sources = @{}
+        $components = @()
+        foreach ($name in @('arcDPS', 'bridge', 'healing', 'boon', 'extras', 'citadelClient', 'recognitionData', 'cacheSchema')) {
+            $path = Join-Path $sourceRoot "$name.bin"
+            Set-Content -LiteralPath $path -Value "verified-$name"
+            $sources[$name] = $path
+            $components += [pscustomobject]@{ name = $name; sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
+        }
+        $set = [pscustomobject]@{ gameBuild = '1.2.3.4'; components = $components }
+
+        $result = Invoke-GW2CitadelCompatibilityOrchestration -CompatibilitySets @($set) -GameBuild '1.2.3.4' -ComponentSourcePaths $sources -StagingRoot (Join-Path $TestDrive 'orchestrated-stage') -RunningProcessNames @()
+
+        $result.Status | Should Be 'Staged'
+        (Get-ChildItem -LiteralPath $result.Path -File).Count | Should Be 8
+    }
+
+    It 'executes the signed production check path and leaves unlisted provider builds pending' {
+        $manifest = Get-GW2CitadelVerifiedManifest -ManifestPath $previewManifestPath -SignaturePath "$previewManifestPath.sig" -PublicKeyPath $publicSigningKeyPath
+        $arc = Join-Path $TestDrive 'observed-arcdps.dll'
+        Set-Content -LiteralPath $arc -Value 'unlisted arc build'
+
+        $result = Invoke-GW2CitadelProductionUpdateCheck -CurrentVersion $manifest.installedVersion -ManifestPath $previewManifestPath -SignaturePath "$previewManifestPath.sig" -PublicKeyPath $publicSigningKeyPath -UpdaterRoot (Join-Path $TestDrive 'production-check') -GameBuild '1.2.3.4' -InstalledArcVersion 'old' -InstalledArcMd5 'old' -MetadataAction { [pscustomobject]@{ Version = 'new'; Md5 = 'new' } } -ArcDownloadAction { param($uri, $destination) Copy-Item -LiteralPath $arc -Destination $destination }
+
+        $result.ProviderStatus | Should Be 'arcDPS update found - compatibility pending'
+        $result.PackageStatus | Should Be 'Current'
+    }
+
+    It 'uses the remote signed feed by default and polls official change metadata in production' {
+        $script:feedRequests = @()
+        $script:metadataCalls = 0
+        $feed = 'https://github.com/gameforgecollective/GW2Citadel/releases/latest/download/GW2Citadel-visible-marker-preview.json'
+        $downloadManifest = {
+            param($uri, $destination)
+            $script:feedRequests += $uri
+            if ($uri -like '*.sig') { Copy-Item -LiteralPath "$previewManifestPath.sig" -Destination $destination }
+            else { Copy-Item -LiteralPath $previewManifestPath -Destination $destination }
+        }
+
+        $result = Invoke-GW2CitadelProductionUpdateCheck -CurrentVersion '0.2.0-preview.5' -PublicKeyPath $publicSigningKeyPath -UpdaterRoot (Join-Path $TestDrive 'remote-production-check') -InstalledArcVersion 'official-version' -InstalledArcMd5 'official-md5' -ManifestDownloadAction $downloadManifest -MetadataAction { $script:metadataCalls++; [pscustomobject]@{ Version = 'official-version'; Md5 = 'official-md5' } }
+
+        $result.PackageStatus | Should Be 'Current'
+        $result.ProviderStatus | Should Be 'Current'
+        $script:feedRequests | Should Be @($feed, "$feed.sig")
+        $script:metadataCalls | Should Be 1
+    }
+
+    It 'carries signed-manifest authorization into the production post-close package plan' {
+        $manifest = Get-GW2CitadelVerifiedManifest -ManifestPath $previewManifestPath -SignaturePath "$previewManifestPath.sig" -PublicKeyPath $publicSigningKeyPath
+        $packageSource = Join-Path $repoRoot $manifest.release.artifacts[0].localPath
+        $arc = Join-Path $TestDrive 'pending-observed-arcdps.dll'
+        Set-Content -LiteralPath $arc -Value 'still unlisted'
+        $updaterRoot = Join-Path $TestDrive 'authorized-production-check'
+
+        $result = Invoke-GW2CitadelProductionUpdateCheck -CurrentVersion '0.2.0-preview.4' -ManifestPath $previewManifestPath -SignaturePath "$previewManifestPath.sig" -PublicKeyPath $publicSigningKeyPath -UpdaterRoot $updaterRoot -GameBuild '1.2.3.4' -InstallRoot (Join-Path $TestDrive 'authorized-install') -InstalledArcVersion 'old' -InstalledArcMd5 'old' -PackageDownloadAction { param($uri, $destination) Copy-Item -LiteralPath $packageSource -Destination $destination } -MetadataAction { [pscustomobject]@{ Version = 'new'; Md5 = 'new' } } -ArcDownloadAction { param($uri, $destination) Copy-Item -LiteralPath $arc -Destination $destination }
+
+        $result.PackageStatus | Should Be 'Staged'
+        $plan = Get-Content -LiteralPath $result.PendingPlanPath -Raw | ConvertFrom-Json
+        (Test-Path -LiteralPath $plan.manifestPath -PathType Leaf) | Should Be $true
+        (Test-Path -LiteralPath $plan.signaturePath -PathType Leaf) | Should Be $true
+        { Assert-GW2CitadelPendingAuthorization -Plan $plan -CurrentVersion '0.2.0-preview.4' -InstallRoot (Join-Path $TestDrive 'authorized-install') -DataRoot (Join-Path $TestDrive 'authorized-data') -PublicKeyPath $publicSigningKeyPath } | Should Not Throw
+    }
 }
 
 Describe 'Game and bridge safety boundaries' {
@@ -317,6 +514,17 @@ Describe 'Game and bridge safety boundaries' {
         (Test-GW2CitadelManagedPath -RelativePath 'Gw2.dat') | Should Be $false
         (Test-GW2CitadelManagedPath -RelativePath 'ArenaNet.pkg') | Should Be $false
         (Test-GW2CitadelManagedPath -RelativePath 'GW2Citadel.dll') | Should Be $true
+    }
+
+    It 'rejects a lexical child path that escapes its trusted root through a junction' {
+        $root = Join-Path $TestDrive 'trusted-root'
+        $outside = Join-Path $TestDrive 'outside-root'
+        New-Item -ItemType Directory -Path $root, $outside -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $outside 'payload.dll') -Value 'outside'
+        $junction = Join-Path $root 'linked'
+        New-Item -ItemType Junction -Path $junction -Target $outside | Out-Null
+
+        (Test-GW2CitadelPathWithinRoot -Root $root -Path (Join-Path $junction 'payload.dll')) | Should Be $false
     }
 
     It 'pauses add-on installation after a game-build change while launcher or game is active' {
@@ -346,6 +554,22 @@ Describe 'Game and bridge safety boundaries' {
         Restore-GW2CitadelBridgeBackup -GamePath $gamePath -BackupPath $repair.BackupPath -RunningProcessNames @()
 
         (Get-FileHash -LiteralPath $bridge -Algorithm SHA256).Hash | Should Be $originalHash
+    }
+
+    It 'executes CLI restore even when the currently installed bridge is healthy' {
+        $gamePath = Join-Path $TestDrive 'healthy-restore-game'
+        New-Item -ItemType Directory -Path $gamePath | Out-Null
+        Set-Content -LiteralPath (Join-Path $gamePath 'Gw2-64.exe') -Value 'test executable marker'
+        Copy-Item -LiteralPath $knownBridgePayload -Destination (Join-Path $gamePath 'arcdps_bridge.dll')
+        Set-Content -LiteralPath (Join-Path $gamePath 'arcdps_bridge.ini') -Value "enabled = true`narcDPS = true`nextras = true"
+        $backup = Join-Path $gamePath 'arcdps_bridge.dll.gw2citadel-backup-20260809-000000-0000000'
+        [IO.File]::WriteAllBytes($backup, [byte[]](2, 0, 2, 6))
+        $backupHash = (Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash
+
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $repairScript -Restore -GamePath $gamePath
+
+        $LASTEXITCODE | Should Be 0
+        (Get-FileHash -LiteralPath (Join-Path $gamePath 'arcdps_bridge.dll') -Algorithm SHA256).Hash | Should Be $backupHash
     }
 
     It 'repairs a mismatched disposable marker-cache schema without touching outside files' {
