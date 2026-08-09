@@ -378,6 +378,26 @@ public sealed class VisibleMarkerMirrorTests
         Assert.Null(result.Frame);
     }
 
+    [Fact]
+    public void ForegroundPolicyAllowsCitadelControlsWhileKeepingCaptureBoundToGuildWars2()
+    {
+        const uint guildWars2ProcessId = 6000;
+        const uint citadelProcessId = 4708;
+
+        Assert.True(ForegroundCapturePolicy.CanCapture(
+            foregroundProcessId: citadelProcessId,
+            guildWars2ProcessId,
+            citadelProcessId));
+        Assert.True(ForegroundCapturePolicy.CanCapture(
+            foregroundProcessId: guildWars2ProcessId,
+            guildWars2ProcessId,
+            citadelProcessId));
+        Assert.False(ForegroundCapturePolicy.CanCapture(
+            foregroundProcessId: 9000,
+            guildWars2ProcessId,
+            citadelProcessId));
+    }
+
     private static async Task<MarkerMirrorSnapshot> ConfirmCommanderAsync(
         VisibleMarkerMirror mirror,
         FakeMinimapCapture capture,

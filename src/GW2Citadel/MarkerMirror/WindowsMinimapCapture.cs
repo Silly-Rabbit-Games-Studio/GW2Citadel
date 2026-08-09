@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -96,10 +97,23 @@ public sealed class WindowsMinimapCapture : IMinimapCapture
 
         _targetProcessId = state.ProcessId;
 
-        nint window = NativeMethods.GetForegroundWindow();
+        nint foregroundWindow = NativeMethods.GetForegroundWindow();
+        if (foregroundWindow == nint.Zero ||
+            NativeMethods.GetWindowThreadProcessId(foregroundWindow, out uint foregroundProcessId) == 0 ||
+            !ForegroundCapturePolicy.CanCapture(
+                foregroundProcessId,
+                state.ProcessId,
+                (uint)Environment.ProcessId))
+        {
+            return MinimapCaptureResult.Unavailable();
+        }
+
+        nint window = foregroundProcessId == state.ProcessId
+            ? foregroundWindow
+            : FindMainWindow(state.ProcessId);
         if (window == nint.Zero ||
-            NativeMethods.GetWindowThreadProcessId(window, out uint processId) == 0 ||
-            processId != state.ProcessId)
+            NativeMethods.GetWindowThreadProcessId(window, out uint targetProcessId) == 0 ||
+            targetProcessId != state.ProcessId)
         {
             return MinimapCaptureResult.Unavailable();
         }
@@ -258,6 +272,27 @@ public sealed class WindowsMinimapCapture : IMinimapCapture
         _width = width;
         _height = height;
         return true;
+    }
+
+    private static nint FindMainWindow(uint processId)
+    {
+        try
+        {
+            using Process process = Process.GetProcessById(checked((int)processId));
+            return process.MainWindowHandle;
+        }
+        catch (ArgumentException)
+        {
+            return nint.Zero;
+        }
+        catch (InvalidOperationException)
+        {
+            return nint.Zero;
+        }
+        catch (OverflowException)
+        {
+            return nint.Zero;
+        }
     }
 
     private void ReleaseCaptureResources()
