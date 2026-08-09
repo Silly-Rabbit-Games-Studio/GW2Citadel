@@ -12,4 +12,4 @@ Manual checks still required:
 - [ ] Hide/show pauses and resumes cleanly
 - [ ] Normal Guild Wars 2 shutdown without an ArcDPS crash report
 
-Marker palette: enemy red, party/squad/guild ally green, friendly player and friendly NPC white. Watchtower, Sentry, Mist Sentry Turret, and Target Painter Trap reveals are visible only to the owning/deploying team and only when a documented source supplies the position. Live actor markers never expose hidden players.
+Marker palette: enemy red, party/squad/guild ally green, friendly player and friendly NPC white. Watchtower, Sentry, Mist Sentry Turret, Target Painter Trap, and Sniff reveals are visible only to the owning/deploying team and only when a documented source supplies the position. Sniff never exposes stealthed enemies. Live actor markers never expose hidden players.

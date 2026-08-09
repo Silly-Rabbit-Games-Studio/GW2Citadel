@@ -6,15 +6,17 @@ public enum WvwRevealSource
     Watchtower,
     Sentry,
     MistSentryTurret,
-    TargetPainterTrap
+    TargetPainterTrap,
+    Sniff
 }
 
 public static class WvwVisibilityPolicy
 {
-    public static bool CanShowEnemy(WvwRevealSource source, bool viewerOwnsSource, bool hasDocumentedPosition) =>
-        hasDocumentedPosition && viewerOwnsSource && source is
+    public static bool CanShowEnemy(WvwRevealSource source, bool viewerOwnsSource, bool hasDocumentedPosition, bool targetIsStealthed = false) =>
+        hasDocumentedPosition && viewerOwnsSource && !(source == WvwRevealSource.Sniff && targetIsStealthed) && source is
             WvwRevealSource.Watchtower or
             WvwRevealSource.Sentry or
             WvwRevealSource.MistSentryTurret or
-            WvwRevealSource.TargetPainterTrap;
+            WvwRevealSource.TargetPainterTrap or
+            WvwRevealSource.Sniff;
 }
