@@ -13,15 +13,41 @@ public static class SettingsStore
 
 	public static CitadelSettings LoadOrCreate()
 	{
-		string text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GW2Citadel");
-		string path = Path.Combine(text, "settings.json");
-		Directory.CreateDirectory(text);
+		return LoadOrCreate(GetSettingsPath());
+	}
+
+	public static CitadelSettings LoadOrCreate(string path)
+	{
+		EnsureSettingsDirectory(path);
 		if (File.Exists(path))
 		{
 			return JsonSerializer.Deserialize<CitadelSettings>(File.ReadAllText(path), JsonOptions) ?? new CitadelSettings();
 		}
 		CitadelSettings citadelSettings = new CitadelSettings();
-		File.WriteAllText(path, JsonSerializer.Serialize(citadelSettings, JsonOptions));
+		Save(citadelSettings, path);
 		return citadelSettings;
+	}
+
+	public static void Save(CitadelSettings settings)
+	{
+		Save(settings, GetSettingsPath());
+	}
+
+	public static void Save(CitadelSettings settings, string path)
+	{
+		EnsureSettingsDirectory(path);
+		File.WriteAllText(path, JsonSerializer.Serialize(settings, JsonOptions));
+	}
+
+	private static string GetSettingsPath()
+	{
+		return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GW2Citadel", "settings.json");
+	}
+
+	private static void EnsureSettingsDirectory(string path)
+	{
+		string? directory = Path.GetDirectoryName(path);
+		if (!string.IsNullOrEmpty(directory))
+			Directory.CreateDirectory(directory);
 	}
 }

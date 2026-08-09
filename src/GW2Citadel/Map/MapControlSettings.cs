@@ -1,4 +1,5 @@
 using System;
+using GW2Citadel.MarkerMirror;
 
 namespace GW2Citadel.Map;
 
@@ -15,6 +16,8 @@ public sealed record MapControlSettings(
     int ReminderMinutes = 10,
     MapViewMode ViewMode = MapViewMode.Local)
 {
+    public VisibleMarkerSettings VisibleMarkers { get; init; } = new();
+
     private static readonly int[] ReminderChoices = [5, 10, 15, 30];
 
     public static int SnapReminderMinutes(int requested)

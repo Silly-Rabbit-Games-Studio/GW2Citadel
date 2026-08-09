@@ -16,6 +16,7 @@ public sealed class MapControlSettingsTests
         Assert.True(settings.VistasEnabled);
         Assert.True(settings.HeroPointsEnabled);
         Assert.True(settings.WvwObjectivesEnabled);
+        Assert.False(settings.VisibleMarkers.Enabled);
     }
 
     [Theory]
