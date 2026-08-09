@@ -154,6 +154,8 @@ public class OverlayWindow : Window, IComponentConnector
 		{
 			Toggle(_map);
 		}));
+		contextMenu.Items.Add(MakeActionItem("MAP EVENTS & LAYERS", _map.OpenControls));
+		contextMenu.Items.Add(MakeActionItem("SWITCH LOCAL / WORLD MAP", _map.ToggleMapView));
 		contextMenu.Items.Add(new Separator());
 		contextMenu.Items.Add(MakeStatisticsItem("COMBAT / DPS", StatisticsTab.Combat));
 		contextMenu.Items.Add(MakeStatisticsItem("HEALING", StatisticsTab.Healing));
@@ -175,20 +177,24 @@ public class OverlayWindow : Window, IComponentConnector
 		}));
 		contextMenu.Items.Add(new Separator());
 		contextMenu.Items.Add(MakeActionItem("RESET ENCOUNTER", _statistics.ResetEncounter));
-		MenuItem menuItem = new MenuItem
-		{
-			Header = "AUTO RESET"
-		};
-		int[] array = new int[6] { 1, 3, 5, 10, 15, 30 };
-		foreach (int minutes in array)
-		{
-			menuItem.Items.Add(MakeActionItem($"{minutes} MINUTES", delegate
-			{
-				_statistics.SetEncounterTimeout(minutes);
-			}));
-		}
-		contextMenu.Items.Add(menuItem);
+		contextMenu.Items.Add(MakeAutoResetSliderItem());
 		contextMenu.IsOpen = true;
+	}
+
+	private MenuItem MakeAutoResetSliderItem()
+	{
+		var label = new TextBlock { Text = "AUTO RESET: 5 MINUTES", Margin = new Thickness(4, 2, 4, 2) };
+		var slider = new Slider { Minimum = 1, Maximum = 30, Value = 5, TickFrequency = 1, IsSnapToTickEnabled = true, Width = 180, Margin = new Thickness(6, 2, 6, 6) };
+		slider.ValueChanged += delegate
+		{
+			int minutes = MapControlSettings.ClampResetMinutes((int)Math.Round(slider.Value));
+			label.Text = $"AUTO RESET: {minutes} MINUTES";
+			_statistics.SetEncounterTimeout(minutes);
+		};
+		var panel = new StackPanel();
+		panel.Children.Add(label);
+		panel.Children.Add(slider);
+		return new MenuItem { Header = panel, StaysOpenOnClick = true };
 	}
 
 	private void OpenStatisticsMenu(object sender, RoutedEventArgs e)
