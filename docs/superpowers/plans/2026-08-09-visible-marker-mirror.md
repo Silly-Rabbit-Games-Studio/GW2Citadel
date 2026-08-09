@@ -165,9 +165,9 @@ Commit message: `Add visible marker mirror settings`
 - [ ] **Step 1: Write failing bottom-right, top-right, and invalid tests**
 
 ```csharp
-Assert.Equal(new PixelRect(1580, 830, 320, 240),
+Assert.Equal(new PixelRect(1590, 830, 320, 240),
     MinimapGeometry.Locate(new PixelRect(0, 0, 1920, 1080), BottomRightState));
-Assert.Equal(new PixelRect(1580, 10, 320, 240),
+Assert.Equal(new PixelRect(1590, 10, 320, 240),
     MinimapGeometry.Locate(new PixelRect(0, 0, 1920, 1080), TopRightState));
 Assert.False(MinimapGeometry.Locate(client, stateWithZeroCompass).IsValid);
 ```
