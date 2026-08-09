@@ -93,3 +93,13 @@ Manual preview testing verifies that every mirrored marker was already visible o
 The feature ships first as an opt-in Windows preview. It will not be labeled final until false-positive testing passes across supported UI scales and ArenaNet has not introduced a conflicting policy or client change. GW2Citadel documentation will state that ArenaNet does not approve or endorse third-party programs and use remains at the account owner's risk.
 
 The preview package includes compatible bridge and provider files, the updated self-repair tool, signed-file hashes, and a manifest that prevents arbitrary download URL substitution. Packaging validation confirms that the client still starts and exits safely when the bridge is missing, outdated, connected, disconnected, or unloading with Guild Wars 2.
+
+## Update and self-repair behavior
+
+GW2Citadel checks its fixed-origin signed update manifest at startup and every 20 minutes while running. A newer verified package may download automatically into a private staging directory, but installation waits until Guild Wars 2 and GW2Citadel are closed. Active ArcDPS, bridge, provider, or capture files are never replaced in place.
+
+Self-repair validates the installed client, bridge compatibility payload, marker-recognition data, and cache schema against the signed manifest. It rebuilds disposable caches locally and restores damaged or outdated packaged files only from a successfully hash-verified staged release. Network failure leaves the current working installation intact. Every replacement creates a recoverable backup, and failed post-install validation rolls back to that backup.
+
+The coordinator also checks deltaConnected's official arcDPS version and download metadata every 20 minutes. A newly observed arcDPS build is reported immediately, but it is installed only after the GW2Citadel compatibility manifest contains that exact build's SHA-256 hash and compatible bridge/provider versions. The upstream MD5 file may identify a changed download but is never accepted as the sole integrity check. This compatibility gate prevents an arcDPS API change from automatically breaking healing, boon, combat, or bridge integrations.
+
+ArenaNet's launcher remains the only component allowed to patch Guild Wars 2 game files. GW2Citadel detects a changed game build, pauses add-on installation, and validates the complete compatible add-on set after the official launcher finishes. The managed set includes arcDPS, bridge, healing provider, boon table, Extras provider, GW2Citadel, marker-recognition data, and cache schema. No game executable or ArenaNet-owned data file is replaced by Citadel.

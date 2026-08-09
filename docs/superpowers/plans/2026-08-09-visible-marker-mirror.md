@@ -15,6 +15,9 @@
 - Capture only the visible minimap rectangle at 2, 5, or 10 FPS; Balanced defaults to 5 FPS.
 - Never retain full gameplay frames or upload screenshots or positions.
 - Clear mirrored markers immediately when capture is stale, calibration is invalid, Guild Wars 2 is minimized, the map changes, or confidence is too low.
+- Check the fixed-origin signed update manifest at startup and every 20 minutes; verified packages may stage automatically but install only after Guild Wars 2 and GW2Citadel close.
+- Check deltaConnected's official arcDPS version metadata every 20 minutes; install a changed build only when the signed GW2Citadel compatibility manifest pins its SHA-256 and compatible bridge/provider set.
+- Never patch ArenaNet game files; detect the official game build and let the Guild Wars 2 launcher finish before validating or installing the managed add-on set.
 - Existing Mumble updates, ArcDPS combat transport, healing provider transport, and shutdown behavior must remain responsive.
 - Every production behavior is introduced through a failing automated test first.
 
@@ -336,13 +339,25 @@ Commit message: `Display visible GW2 markers on Citadel map`
 
 Assert the manifest contains only `https://github.com/gameforgecollective/GW2Citadel`, every artifact has a 64-character SHA-256 value, arbitrary URL replacement fails validation, the self-repair script refuses repair while GW2 is running, and bridge backup/restore remains reversible.
 
+Also assert the update scheduler checks once at startup, schedules the next check for exactly 20 minutes later, does not overlap checks, stages only a newer valid version, leaves the current installation untouched on network/hash failure, and refuses installation while either GW2 or GW2Citadel is active.
+
+Add arcDPS update tests asserting that a changed official `.version` or MD5 is detected, MD5 alone never authorizes installation, an unlisted SHA-256 remains `Compatibility Pending`, and only an exact SHA-256 plus bridge/provider compatibility entry can enter staging.
+
+Add a game-build boundary test asserting that Citadel never writes `Gw2-64.exe`, `.dat`, or ArenaNet-owned package files, and that an official game-build change pauses add-on installation until the launcher and game processes are closed.
+
 - [ ] **Step 2: Verify RED**
 
 Run: `Invoke-Pester tests/Packaging/VisibleMarkerPackage.Tests.ps1`
 
 - [ ] **Step 3: Implement signed-hash manifest validation and compatibility checks**
 
-Keep the existing known bridge hash, require HTTPS and the exact `gameforgecollective/GW2Citadel` repository, download to a temporary file only after explicit user approval, verify hash before replacement, preserve backups, and never modify any bridge/provider file while GW2 is running.
+Keep the existing known bridge hash, require HTTPS and the exact `gameforgecollective/GW2Citadel` repository, download newer verified releases automatically into a private staging directory, verify every hash before staging or replacement, preserve backups, and never modify any bridge/provider file while GW2 or GW2Citadel is running.
+
+Add an update scheduler with a 20-minute interval and a single-flight check. It may download a newer verified package automatically to a private staging directory. The installer runs only after both applications close, creates a recoverable backup, validates the installed hashes and cache schema, rebuilds disposable marker caches, and rolls back if post-install validation fails.
+
+Poll `https://www.deltaconnected.com/arcdps/x64/d3d11.dll.version` and the official download metadata without executing downloaded content. Compare the observed build with the fixed-origin compatibility manifest. Compute SHA-256 locally and require an exact manifest match for the arcDPS DLL, bridge, healing provider, boon provider, and Extras provider before staging the set. Show `arcDPS update found — compatibility pending` until that entry exists.
+
+Read the installed Guild Wars 2 build through supported file-version/process metadata only. Treat `Gw2-64.exe`, `.dat`, and ArenaNet package files as read-only. After the official launcher finishes, validate and stage arcDPS, bridge, healing provider, boon table, Extras provider, Citadel client, recognition data, and cache schema as one manifest-defined compatibility set.
 
 - [ ] **Step 4: Perform bridge lifecycle regression tests**
 
