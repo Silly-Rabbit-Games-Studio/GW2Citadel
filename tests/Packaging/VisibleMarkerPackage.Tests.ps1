@@ -263,7 +263,7 @@ Describe 'Updater scheduler and staging' {
             [ordered]@{ path = 'GW2Citadel.dll'; sha256 = (Get-FileHash -LiteralPath (Join-Path $payload 'GW2Citadel.dll') -Algorithm SHA256).Hash },
             [ordered]@{ path = 'GW2Citadel.exe'; sha256 = (Get-FileHash -LiteralPath (Join-Path $payload 'GW2Citadel.exe') -Algorithm SHA256).Hash }
         )
-        [ordered]@{ schemaVersion = 1; files = $files } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $payload 'preview-files.sha256.json') -Encoding UTF8
+        [ordered]@{ schemaVersion = 1; files = $files; cacheSchema = [ordered]@{ version = 1; disposablePaths = @('marker-cache\recognition', 'marker-cache\frames') } } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $payload 'preview-files.sha256.json') -Encoding UTF8
         $archive = Join-Path $TestDrive 'rollback.zip'
         Compress-Archive -Path (Join-Path $payload '*') -DestinationPath $archive
         $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
@@ -347,6 +347,93 @@ Describe 'Updater scheduler and staging' {
         finally { $locked.Dispose() }
 
         (Get-FileHash -LiteralPath (Join-Path $targets 'bridge.dll') -Algorithm SHA256).Hash | Should Be $oldBridge
+    }
+
+    It 'rolls back app and provider files together and keeps a failed pending plan retryable' {
+        Mock Assert-GW2CitadelPendingAuthorization { return $null }
+        $payload = Join-Path $TestDrive 'combined-payload'
+        $install = Join-Path $TestDrive 'combined-install'
+        $providers = Join-Path $TestDrive 'combined-providers'
+        $stagedProviders = Join-Path $TestDrive 'combined-staged-providers'
+        New-Item -ItemType Directory -Path $payload, $install, $providers, $stagedProviders -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $payload 'GW2Citadel.dll') -Value 'new application'
+        $files = @([ordered]@{ path = 'GW2Citadel.dll'; sha256 = (Get-FileHash (Join-Path $payload 'GW2Citadel.dll') -Algorithm SHA256).Hash })
+        [ordered]@{ schemaVersion = 1; files = $files } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $payload 'preview-files.sha256.json') -Encoding UTF8
+        $archive = Join-Path $TestDrive 'combined.zip'
+        Compress-Archive -Path (Join-Path $payload '*') -DestinationPath $archive
+        Set-Content -LiteralPath (Join-Path $install 'GW2Citadel.dll') -Value 'old application'
+        Set-Content -LiteralPath (Join-Path $providers 'bridge.dll') -Value 'old bridge'
+        Set-Content -LiteralPath (Join-Path $providers 'healing.dll') -Value 'old healing'
+        Set-Content -LiteralPath (Join-Path $stagedProviders 'bridge.dll') -Value 'new bridge'
+        Set-Content -LiteralPath (Join-Path $stagedProviders 'healing.dll') -Value 'new healing'
+        $entries = @(
+            [ordered]@{ name = 'bridge'; stagedPath = (Join-Path $stagedProviders 'bridge.dll'); targetPath = (Join-Path $providers 'bridge.dll'); sha256 = (Get-FileHash (Join-Path $stagedProviders 'bridge.dll') -Algorithm SHA256).Hash },
+            [ordered]@{ name = 'healing'; stagedPath = (Join-Path $stagedProviders 'healing.dll'); targetPath = (Join-Path $providers 'healing.dll'); sha256 = (Get-FileHash (Join-Path $stagedProviders 'healing.dll') -Algorithm SHA256).Hash }
+        )
+        $planPath = Join-Path $TestDrive 'combined-pending.json'
+        [ordered]@{
+            version = '0.2.0-preview.5'; packagePath = $archive; packageSha256 = (Get-FileHash $archive -Algorithm SHA256).Hash
+            manifestPath = 'test'; signaturePath = 'test'; providerEntries = $entries
+            arcObservation = [ordered]@{ version = 'observed-version'; md5 = 'observed-md5'; sha256 = ('A' * 64); status = 'Staged' }
+        } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $planPath -Encoding UTF8
+
+        $dataRoot = Join-Path $TestDrive 'combined-data'
+        New-Item -ItemType Directory -Path (Join-Path $dataRoot 'marker-cache\recognition') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $dataRoot 'marker-cache\cache-schema.json') -Value '{"schemaVersion":0}'
+        Set-Content -LiteralPath (Join-Path $dataRoot 'marker-cache\recognition\old.bin') -Value 'old cache'
+
+        $locked = [IO.File]::Open((Join-Path $providers 'healing.dll'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        try {
+            { Install-GW2CitadelPendingUpdate -PendingPlanPath $planPath -CurrentVersion '0.2.0-preview.4' -InstallRoot $install -BackupRoot (Join-Path $TestDrive 'combined-backups') -DataRoot $dataRoot -RunningProcessNames @() } | Should Throw
+        }
+        finally { $locked.Dispose() }
+
+        (Get-Content -LiteralPath (Join-Path $install 'GW2Citadel.dll') -Raw).Trim() | Should Be 'old application'
+        (Get-Content -LiteralPath (Join-Path $providers 'bridge.dll') -Raw).Trim() | Should Be 'old bridge'
+        ((Get-Content -LiteralPath (Join-Path $dataRoot 'marker-cache\cache-schema.json') -Raw | ConvertFrom-Json).schemaVersion) | Should Be 0
+        (Get-Content -LiteralPath (Join-Path $dataRoot 'marker-cache\recognition\old.bin') -Raw).Trim() | Should Be 'old cache'
+        (Test-Path -LiteralPath $planPath -PathType Leaf) | Should Be $true
+        (Test-Path -LiteralPath (Join-Path $TestDrive 'arc-observation-state.json')) | Should Be $false
+
+        $retry = Install-GW2CitadelPendingUpdate -PendingPlanPath $planPath -CurrentVersion '0.2.0-preview.4' -InstallRoot $install -BackupRoot (Join-Path $TestDrive 'combined-retry-backups') -DataRoot $dataRoot -RunningProcessNames @()
+        $retry.Status | Should Be 'Installed'
+        (Get-Content -LiteralPath (Join-Path $install 'GW2Citadel.dll') -Raw).Trim() | Should Be 'new application'
+        (Get-Content -LiteralPath (Join-Path $providers 'bridge.dll') -Raw).Trim() | Should Be 'new bridge'
+        (Test-Path -LiteralPath $planPath) | Should Be $false
+        $installedState = Get-Content -LiteralPath (Join-Path $TestDrive 'arc-observation-state.json') -Raw | ConvertFrom-Json
+        $installedState.status | Should Be 'Installed'
+        $installedState.sha256 | Should Be ('A' * 64)
+    }
+
+    It 'restores cache schema and disposable cache when failure happens after package cache repair' {
+        Mock Assert-GW2CitadelPendingAuthorization { return $null }
+        Mock Install-GW2CitadelProviderSet { throw 'injected provider failure after package install' }
+        $payload = Join-Path $TestDrive 'cache-rollback-payload'
+        $install = Join-Path $TestDrive 'cache-rollback-install'
+        $dataRoot = Join-Path $TestDrive 'cache-rollback-data'
+        $stagedProvider = Join-Path $TestDrive 'cache-rollback-provider.dll'
+        New-Item -ItemType Directory -Path $payload, $install, (Join-Path $dataRoot 'marker-cache\recognition') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $payload 'GW2Citadel.dll') -Value 'new application'
+        $files = @([ordered]@{ path = 'GW2Citadel.dll'; sha256 = (Get-FileHash (Join-Path $payload 'GW2Citadel.dll') -Algorithm SHA256).Hash })
+        [ordered]@{ schemaVersion = 1; files = $files; cacheSchema = [ordered]@{ version = 1; disposablePaths = @('marker-cache\recognition') } } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $payload 'preview-files.sha256.json') -Encoding UTF8
+        $archive = Join-Path $TestDrive 'cache-rollback.zip'
+        Compress-Archive -Path (Join-Path $payload '*') -DestinationPath $archive
+        Set-Content -LiteralPath (Join-Path $install 'GW2Citadel.dll') -Value 'old application'
+        Set-Content -LiteralPath (Join-Path $dataRoot 'marker-cache\cache-schema.json') -Value '{"schemaVersion":0}'
+        Set-Content -LiteralPath (Join-Path $dataRoot 'marker-cache\recognition\old.bin') -Value 'old cache'
+        Set-Content -LiteralPath $stagedProvider -Value 'new provider'
+        $planPath = Join-Path $TestDrive 'cache-rollback-pending.json'
+        [ordered]@{
+            version = '0.2.0-preview.5'; packagePath = $archive; packageSha256 = (Get-FileHash $archive -Algorithm SHA256).Hash
+            manifestPath = 'test'; signaturePath = 'test'; providerEntries = @([ordered]@{ name = 'bridge'; stagedPath = $stagedProvider; targetPath = (Join-Path $TestDrive 'cache-rollback-target.dll'); sha256 = (Get-FileHash $stagedProvider -Algorithm SHA256).Hash })
+        } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $planPath -Encoding UTF8
+
+        { Install-GW2CitadelPendingUpdate -PendingPlanPath $planPath -CurrentVersion '0.2.0-preview.4' -InstallRoot $install -BackupRoot (Join-Path $TestDrive 'cache-rollback-backups') -DataRoot $dataRoot -RunningProcessNames @() } | Should Throw
+
+        (Get-Content -LiteralPath (Join-Path $install 'GW2Citadel.dll') -Raw).Trim() | Should Be 'old application'
+        ((Get-Content -LiteralPath (Join-Path $dataRoot 'marker-cache\cache-schema.json') -Raw | ConvertFrom-Json).schemaVersion) | Should Be 0
+        (Get-Content -LiteralPath (Join-Path $dataRoot 'marker-cache\recognition\old.bin') -Raw).Trim() | Should Be 'old cache'
+        (Test-Path -LiteralPath $planPath -PathType Leaf) | Should Be $true
     }
 }
 
@@ -461,6 +548,47 @@ Describe 'arcDPS and provider compatibility gate' {
         (Get-ChildItem -LiteralPath $result.Path -File).Count | Should Be 8
     }
 
+    It 'treats an identical already-staged eight-component directory as idempotent' {
+        $sourceRoot = Join-Path $TestDrive 'idempotent-sources'
+        New-Item -ItemType Directory -Path $sourceRoot -Force | Out-Null
+        $sources = @{}
+        $components = @()
+        foreach ($name in @('arcDPS', 'bridge', 'healing', 'boon', 'extras', 'citadelClient', 'recognitionData', 'cacheSchema')) {
+            $path = Join-Path $sourceRoot "$name.bin"
+            Set-Content -LiteralPath $path -Value "verified-$name"
+            $sources[$name] = $path
+            $components += [pscustomobject]@{ name = $name; sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
+        }
+        $set = [pscustomobject]@{ gameBuild = '1.2.3.4'; components = $components }
+        $stage = Join-Path $TestDrive 'idempotent-stage'
+
+        $first = Stage-GW2CitadelCompatibilitySet -Set $set -SourcePaths $sources -StagingRoot $stage -RunningProcessNames @()
+        $second = Stage-GW2CitadelCompatibilitySet -Set $set -SourcePaths $sources -StagingRoot $stage -RunningProcessNames @()
+
+        $second.Status | Should Be 'Staged'
+        $second.Path | Should Be $first.Path
+        (Get-ChildItem -LiteralPath $second.Path -File).Count | Should Be 8
+    }
+
+    It 'rejects non-file children in an otherwise matching staged directory' {
+        $sourceRoot = Join-Path $TestDrive 'strict-idempotent-sources'
+        New-Item -ItemType Directory -Path $sourceRoot -Force | Out-Null
+        $sources = @{}
+        $components = @()
+        foreach ($name in @('arcDPS', 'bridge', 'healing', 'boon', 'extras', 'citadelClient', 'recognitionData', 'cacheSchema')) {
+            $path = Join-Path $sourceRoot "$name.bin"
+            Set-Content -LiteralPath $path -Value "verified-$name"
+            $sources[$name] = $path
+            $components += [pscustomobject]@{ name = $name; sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
+        }
+        $set = [pscustomobject]@{ gameBuild = '1.2.3.4'; components = $components }
+        $stage = Join-Path $TestDrive 'strict-idempotent-stage'
+        $first = Stage-GW2CitadelCompatibilitySet -Set $set -SourcePaths $sources -StagingRoot $stage -RunningProcessNames @()
+        New-Item -ItemType Directory -Path (Join-Path $first.Path 'unexpected') | Out-Null
+
+        { Stage-GW2CitadelCompatibilitySet -Set $set -SourcePaths $sources -StagingRoot $stage -RunningProcessNames @() } | Should Throw
+    }
+
     It 'executes the signed production check path and leaves unlisted provider builds pending' {
         $manifest = Get-GW2CitadelVerifiedManifest -ManifestPath $previewManifestPath -SignaturePath "$previewManifestPath.sig" -PublicKeyPath $publicSigningKeyPath
         $arc = Join-Path $TestDrive 'observed-arcdps.dll'
@@ -489,6 +617,35 @@ Describe 'arcDPS and provider compatibility gate' {
         $result.ProviderStatus | Should Be 'Current'
         $script:feedRequests | Should Be @($feed, "$feed.sig")
         $script:metadataCalls | Should Be 1
+    }
+
+    It 'persists verified arcDPS observation state and real defaults avoid repeat DLL downloads' {
+        $updaterRoot = Join-Path $TestDrive 'durable-arc-state'
+        $arc = Join-Path $TestDrive 'durable-observed-arcdps.dll'
+        Set-Content -LiteralPath $arc -Value 'durable observed build'
+        $arcHash = (Get-FileHash $arc -Algorithm SHA256).Hash
+        $script:arcDownloads = 0
+        $metadata = { [pscustomobject]@{ Version = '2026-08-09'; Md5 = 'observed-md5' } }
+        $downloadArc = { param($uri, $destination) $script:arcDownloads++; Copy-Item -LiteralPath $arc -Destination $destination }
+
+        $first = Invoke-GW2CitadelProductionUpdateCheck -CurrentVersion '0.2.0-preview.5' -ManifestPath $previewManifestPath -SignaturePath "$previewManifestPath.sig" -PublicKeyPath $publicSigningKeyPath -UpdaterRoot $updaterRoot -GameBuild '1.2.3.4' -MetadataAction $metadata -ArcDownloadAction $downloadArc
+        $second = Invoke-GW2CitadelProductionUpdateCheck -CurrentVersion '0.2.0-preview.5' -ManifestPath $previewManifestPath -SignaturePath "$previewManifestPath.sig" -PublicKeyPath $publicSigningKeyPath -UpdaterRoot $updaterRoot -GameBuild '1.2.3.4' -MetadataAction $metadata -ArcDownloadAction $downloadArc
+
+        $first.ProviderStatus | Should Be 'arcDPS update found - compatibility pending'
+        $second.ProviderStatus | Should Be 'arcDPS update found - compatibility pending'
+        $script:arcDownloads | Should Be 1
+        $state = Get-Content -LiteralPath (Join-Path $updaterRoot 'arc-observation-state.json') -Raw | ConvertFrom-Json
+        $state.version | Should Be '2026-08-09'
+        $state.md5 | Should Be 'observed-md5'
+        $state.sha256 | Should Be $arcHash
+        $state.status | Should Be 'Compatibility Pending'
+    }
+
+    It 'does not persist arcDPS state when the verification download fails' {
+        $updaterRoot = Join-Path $TestDrive 'failed-arc-state'
+        { Invoke-GW2CitadelProductionUpdateCheck -CurrentVersion '0.2.0-preview.5' -ManifestPath $previewManifestPath -SignaturePath "$previewManifestPath.sig" -PublicKeyPath $publicSigningKeyPath -UpdaterRoot $updaterRoot -GameBuild '1.2.3.4' -MetadataAction { [pscustomobject]@{ Version = 'new'; Md5 = 'new-md5' } } -ArcDownloadAction { throw 'download failed' } } | Should Throw
+
+        (Test-Path -LiteralPath (Join-Path $updaterRoot 'arc-observation-state.json')) | Should Be $false
     }
 
     It 'carries signed-manifest authorization into the production post-close package plan' {

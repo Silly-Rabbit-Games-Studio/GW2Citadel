@@ -113,3 +113,38 @@ Status: implemented and locally verified, with live Guild Wars 2 capture/minimiz
 - The same review identified lexical-only root containment. Root/path validation now rejects any existing reparse-point ancestor, and a real junction escape regression passes.
 - The review questioned runtime deltaConnected polling. Inspection showed the production path already calls `Get-DeltaConnectedArcDpsMetadata`, compares official version and MD5 only as change signals, then requires downloaded DLL SHA-256 for authorization. A new production integration assertion records exactly one metadata call and confirms no MD5 authorization path.
 - Additional trust-boundary audit found that a mutable pending JSON plan needed to retain signed provenance. Production now snapshots the already verified manifest/signature into private updater state. Post-close installation re-verifies that signature and reauthorizes newer version, package basename/hash, exact eight unique entries, SHA-256 values, fixed component scopes/relative paths, current game build/root, staging containment, and final target containment. Unsigned/injected plans, downgrades, and junction escapes have focused regressions.
+
+## Fix round 2/5 evidence (appended 2026-08-09)
+
+### Focused RED to GREEN
+
+- The round-two RED run passed 40 and failed 3 contracts: an injected provider replacement failure left the Citadel application updated, an identical already-staged compatibility directory threw instead of succeeding idempotently, and production defaults downloaded the same observed arcDPS DLL on every check.
+- A separate strict-TDD checkpoint removed the final `Installed` observation write and proved the successful combined-install regression failed because no durable state existed; restoring the gated write made it green.
+- The first corrected checkpoint passed 43/43. Independent review then identified cache/schema state outside the outer journal and non-file staged children; focused RED reproduced the staged-child acceptance (43 pass/1 fail), and a new injected post-cache-repair failure covered the rollback gap.
+- Final focused Pester 3.4.0 result after rebuilding: 45 passed, 0 failed, in 9.21 seconds.
+
+### Durable arcDPS observation state
+
+- Production defaults no longer manufacture empty installed version/MD5 values. They load `%LOCALAPPDATA%\GW2Citadel\Updater\arc-observation-state.json` when callers do not explicitly supply test values.
+- The versioned local schema records the deltaConnected version and MD5 change signals, the independently observed DLL SHA-256, and one of `Compatibility Pending`, `Staged`, or `Installed`. Corrupt, incomplete, or invalid state is ignored.
+- State is written atomically only after the official DLL has downloaded and its SHA-256 has been computed (`Compatibility Pending`), after an exact signed eight-component set stages (`Staged`), or after the full post-close transaction succeeds (`Installed`). A failed download and a failed install do not advance it.
+- An unchanged pending observation avoids repeatedly downloading the same DLL. A later signed manifest that newly approves that SHA-256 forces the full verified staging path instead of remaining suppressed by the local optimization state. Local state never authorizes URLs, hashes, or installation.
+- Re-staging an existing game-build directory succeeds only when it contains exactly the expected eight files and every SHA-256 matches; incomplete, extra, or mismatched content is rejected and never overwritten.
+
+### Atomic combined update and retry
+
+- The post-close installer first re-verifies the signed pending authorization, expands and hashes the application package for a target inventory, and combines those targets with every provider target into one outer journal.
+- The journal snapshots all existing application and provider files before either inner installer begins. Any package or provider copy/validation failure restores all targets in reverse order and removes files that did not exist before the attempt.
+- The signed pending plan is deleted only after the complete application/provider transaction succeeds. On failure it remains intact and retryable, and the durable observation state is not advanced to `Installed`.
+- The failure-injection regression locks the healing target after the application and an earlier provider can be replaced. It proves the application and provider both return to their old bytes, the plan remains, and no installed state is recorded. After releasing the lock, the same plan applies completely, is removed, and records the verified installed observation.
+- Debugging that regression exposed Windows legacy path-length pressure from nesting inner transaction backups below the already unique outer journal. Inner defensive backups now use short sibling roots (`package-transactions` and `provider-transactions`); the outer journal remains the all-or-nothing authority.
+
+### Final verification and preview
+
+- Full .NET Release solution: 161 passed, 0 failed, with the 30-second hang diagnostic enabled; reported test duration was 1 second. Existing nullable warnings remain in unrelated source files.
+- Detached ECDSA P-256/SHA-256 signature verification passed before manifest trust. The extracted ZIP matched its outer SHA-256, all 17 internally listed files matched their SHA-256 values, and no local feed manifest was bundled.
+- A real extracted WPF process reached its main window, accepted normal close, exited 0, and left no process whose command line referenced the extraction root. Guild Wars 2 was confirmed absent before this safe smoke.
+- Independent review resolution: the outer journal now snapshots and restores the prior cache schema plus each disposable cache directory, so a failure after cache rebuilding restores application, providers, schema, and cached contents together. Existing staged directories now require exactly eight immediate regular, non-reparse files; extra directories/junctions are rejected.
+- Final ZIP: `artifacts\preview\GW2Citadel-Visible-Marker-Mirror-v0.2.0-preview.5-win-x64.zip`; size 527,666 bytes; SHA-256 `C55C5AF6D8EC9FBFC8EFBA381423EDA836BDF28B24A77393E1D76733692F1F74`.
+- Final external manifest SHA-256: `36606BD82E1D5DF9F6DD1873320BAD83DC9CC6B2FA6E49323072C8E3B2792E7B`. Detached signature is 64 bytes; SHA-256 `F82F9DC9A01EC4B2FFB1E49E8C561575C582492AD8EE76A88AA172FF2E38A26E`.
+- The preview remains local and unpublished. Its signed manifest intentionally contains zero compatibility sets, so provider replacement remains `Compatibility Pending` until a complete verified set is supplied.

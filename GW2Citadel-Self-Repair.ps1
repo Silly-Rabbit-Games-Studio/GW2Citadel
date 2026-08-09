@@ -397,6 +397,54 @@ function Get-DeltaConnectedArcDpsMetadata {
     }
 }
 
+function Read-GW2CitadelArcObservationState {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    try {
+        $state = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+        if ($state.schemaVersion -ne 1 -or
+            [string]::IsNullOrWhiteSpace([string]$state.version) -or
+            [string]::IsNullOrWhiteSpace([string]$state.md5) -or
+            -not (Test-GW2CitadelSha256 -Value ([string]$state.sha256)) -or
+            @('Compatibility Pending', 'Staged', 'Installed') -cnotcontains [string]$state.status) { return $null }
+        return $state
+    }
+    catch { return $null }
+}
+
+function Write-GW2CitadelArcObservationState {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Version,
+        [Parameter(Mandatory = $true)][string]$Md5,
+        [Parameter(Mandatory = $true)][string]$Sha256,
+        [Parameter(Mandatory = $true)][ValidateSet('Compatibility Pending', 'Staged', 'Installed')][string]$Status
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Version) -or [string]::IsNullOrWhiteSpace($Md5) -or -not (Test-GW2CitadelSha256 -Value $Sha256)) {
+        throw 'ArcDPS observation state is incomplete or unverified.'
+    }
+    $directory = Split-Path -Parent ([IO.Path]::GetFullPath($Path))
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    $incoming = Join-Path $directory ('.arc-state-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [ordered]@{
+            schemaVersion = 1
+            version = $Version
+            md5 = $Md5
+            sha256 = $Sha256
+            status = $Status
+            updatedUtc = [datetime]::UtcNow.ToString('o')
+        } | ConvertTo-Json | Set-Content -LiteralPath $incoming -Encoding UTF8
+        Move-Item -LiteralPath $incoming -Destination $Path -Force
+    }
+    finally {
+        if (Test-Path -LiteralPath $incoming) { Remove-Item -LiteralPath $incoming -Force }
+    }
+    return Read-GW2CitadelArcObservationState -Path $Path
+}
+
 function Stage-GW2CitadelCompatibilitySet {
     param(
         [Parameter(Mandatory = $true)]$Set,
@@ -416,19 +464,39 @@ function Stage-GW2CitadelCompatibilitySet {
         throw 'Compatibility Pending: one or more provider SHA-256 values are not an exact manifest match.'
     }
 
+    $stagedEntries = @()
+    foreach ($required in $script:RequiredCompatibilityComponents) {
+        $extension = [IO.Path]::GetExtension([string]$SourcePaths[$required])
+        $stagedEntries += [pscustomobject]@{ name = $required; stagedName = "$required$extension"; sha256 = $hashes[$required] }
+    }
+    $final = Join-Path $StagingRoot ([string]$Set.gameBuild)
+    if (Test-Path -LiteralPath $final -PathType Container) {
+        $existingChildren = @(Get-ChildItem -LiteralPath $final -Force)
+        if ($existingChildren.Count -ne $script:RequiredCompatibilityComponents.Count -or
+            @($existingChildren | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count -gt 0) {
+            throw 'The existing staged provider set is incomplete or unexpected.'
+        }
+        foreach ($entry in $stagedEntries) {
+            $existing = Join-Path $final $entry.stagedName
+            if (-not (Test-Path -LiteralPath $existing -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $existing -Algorithm SHA256).Hash -cne $entry.sha256) {
+                throw 'The existing staged provider set failed SHA-256 validation.'
+            }
+        }
+        return [pscustomobject]@{ Status = 'Staged'; Path = $final; GameBuild = $Set.gameBuild; Entries = $stagedEntries }
+    }
+    elseif (Test-Path -LiteralPath $final) {
+        throw 'The provider staging destination exists but is not a directory.'
+    }
+
     $incoming = Join-Path $StagingRoot ('.incoming-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $incoming -Force | Out-Null
     try {
-        $stagedEntries = @()
-        foreach ($required in $script:RequiredCompatibilityComponents) {
-            $extension = [IO.Path]::GetExtension([string]$SourcePaths[$required])
-            $stagedName = "$required$extension"
-            $stagedPath = Join-Path $incoming $stagedName
-            Copy-Item -LiteralPath $SourcePaths[$required] -Destination $stagedPath
-            $stagedEntries += [pscustomobject]@{ name = $required; stagedName = $stagedName; sha256 = $hashes[$required] }
+        foreach ($entry in $stagedEntries) {
+            $stagedPath = Join-Path $incoming $entry.stagedName
+            $sourcePath = $SourcePaths[$entry.name]
+            Copy-Item -LiteralPath $sourcePath -Destination $stagedPath
         }
-        $final = Join-Path $StagingRoot ([string]$Set.gameBuild)
-        if (Test-Path -LiteralPath $final) { throw 'A verified provider set is already staged for this build.' }
         Move-Item -LiteralPath $incoming -Destination $final
         return [pscustomobject]@{ Status = 'Staged'; Path = $final; GameBuild = $Set.gameBuild; Entries = $stagedEntries }
     }
@@ -804,6 +872,10 @@ function Assert-GW2CitadelPendingAuthorization {
         }
         $set = @($manifest.compatibilitySets | Where-Object { $_.gameBuild -ceq [string]$Plan.gameBuild }) | Select-Object -First 1
         if (-not $set) { throw 'The pending provider plan has no signed compatibility authorization.' }
+        if (-not $Plan.arcObservation -or
+            [string]$Plan.arcObservation.sha256 -cne [string](@($set.components | Where-Object { $_.name -ceq 'arcDPS' }) | Select-Object -First 1).sha256) {
+            throw 'The pending provider plan has no verified arcDPS observation.'
+        }
 
         foreach ($required in $script:RequiredCompatibilityComponents) {
             $component = @($set.components | Where-Object { $_.name -ceq $required }) | Select-Object -First 1
@@ -840,6 +912,100 @@ function Assert-GW2CitadelPendingAuthorization {
     return $manifest
 }
 
+function Get-GW2CitadelStagedPackageTargets {
+    param(
+        [Parameter(Mandatory = $true)][string]$PackagePath,
+        [Parameter(Mandatory = $true)][string]$ExpectedPackageSha256,
+        [Parameter(Mandatory = $true)][string]$InstallRoot,
+        [string]$DataRoot
+    )
+
+    if (-not (Test-GW2CitadelSha256 -Value $ExpectedPackageSha256) -or
+        (Get-FileHash -LiteralPath $PackagePath -Algorithm SHA256).Hash -cne $ExpectedPackageSha256) {
+        throw 'The coordinated package failed pre-install SHA-256 verification.'
+    }
+    $inspectionRoot = Join-Path ([IO.Path]::GetTempPath()) ('gw2citadel-package-inspection-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $inspectionRoot | Out-Null
+    try {
+        Expand-Archive -LiteralPath $PackagePath -DestinationPath $inspectionRoot
+        $manifestPath = Join-Path $inspectionRoot 'preview-files.sha256.json'
+        if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'The coordinated package file manifest is missing.' }
+        $fileManifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+        if (-not (Test-GW2CitadelPackageFiles -ExtractedRoot $inspectionRoot -FileManifest $fileManifest)) {
+            throw 'The coordinated package failed extracted file verification.'
+        }
+        $targets = @()
+        foreach ($file in @($fileManifest.files)) {
+            $target = Join-Path $InstallRoot $file.path
+            if (-not (Test-GW2CitadelPathWithinRoot -Root $InstallRoot -Path $target)) { throw 'A coordinated package target escaped the install root.' }
+            $targets += [IO.Path]::GetFullPath($target)
+        }
+        if ($DataRoot -and $fileManifest.cacheSchema) {
+            $cacheSchemaTarget = Join-Path $DataRoot 'marker-cache\cache-schema.json'
+            if (-not (Test-GW2CitadelPathWithinRoot -Root $DataRoot -Path $cacheSchemaTarget)) { throw 'The coordinated cache schema target escaped the data root.' }
+            $targets += [IO.Path]::GetFullPath($cacheSchemaTarget)
+            foreach ($relative in @($fileManifest.cacheSchema.disposablePaths)) {
+                $cacheTarget = Join-Path $DataRoot ([string]$relative)
+                if (-not (Test-GW2CitadelPathWithinRoot -Root $DataRoot -Path $cacheTarget)) { throw 'A coordinated disposable cache target escaped the data root.' }
+                $targets += [IO.Path]::GetFullPath($cacheTarget)
+            }
+        }
+        return $targets
+    }
+    finally {
+        if (Test-Path -LiteralPath $inspectionRoot) { Remove-Item -LiteralPath $inspectionRoot -Recurse -Force }
+    }
+}
+
+function New-GW2CitadelCoordinatedInstallJournal {
+    param(
+        [Parameter(Mandatory = $true)][object[]]$Targets,
+        [Parameter(Mandatory = $true)][string]$BackupRoot
+    )
+
+    $backup = Join-Path $BackupRoot ('coordinated-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fffffff') + '-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $backup -Force | Out-Null
+    $seen = @{}
+    $journal = @()
+    foreach ($candidate in @($Targets)) {
+        $target = [IO.Path]::GetFullPath([string]$candidate)
+        $key = $target.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $existed = Test-Path -LiteralPath $target
+        $isDirectory = $existed -and (Test-Path -LiteralPath $target -PathType Container)
+        $backupPath = Join-Path $backup ([guid]::NewGuid().ToString('N'))
+        if ($existed) {
+            if ($isDirectory) { Copy-Item -LiteralPath $target -Destination $backupPath -Recurse }
+            else { Copy-Item -LiteralPath $target -Destination $backupPath }
+        }
+        $journal += [pscustomobject]@{ Target = $target; Existed = $existed; IsDirectory = $isDirectory; Backup = $backupPath }
+    }
+    return [pscustomobject]@{ BackupPath = $backup; Entries = $journal }
+}
+
+function Restore-GW2CitadelCoordinatedInstallJournal {
+    param([Parameter(Mandatory = $true)]$Journal)
+
+    $errors = @()
+    $entries = @($Journal.Entries)
+    for ($index = $entries.Count - 1; $index -ge 0; $index--) {
+        $item = $entries[$index]
+        try {
+            if (Test-Path -LiteralPath $item.Target) {
+                Remove-Item -LiteralPath $item.Target -Recurse -Force
+            }
+            if ($item.Existed -and (Test-Path -LiteralPath $item.Backup)) {
+                New-Item -ItemType Directory -Path (Split-Path -Parent $item.Target) -Force | Out-Null
+                if ($item.IsDirectory) { Copy-Item -LiteralPath $item.Backup -Destination $item.Target -Recurse }
+                else { Copy-Item -LiteralPath $item.Backup -Destination $item.Target }
+            }
+        }
+        catch { $errors += $_.Exception.Message }
+    }
+    return $errors
+}
+
 function Install-GW2CitadelPendingUpdate {
     param(
         [Parameter(Mandatory = $true)][string]$PendingPlanPath,
@@ -859,12 +1025,31 @@ function Install-GW2CitadelPendingUpdate {
     Assert-GW2CitadelPendingAuthorization -Plan $plan -CurrentVersion $CurrentVersion -InstallRoot $InstallRoot -DataRoot $DataRoot -PublicKeyPath $PublicKeyPath | Out-Null
     $packageResult = $null
     $providerResult = $null
-    if ($plan.packagePath) {
-        $packageResult = Install-GW2CitadelStagedPackage -PackagePath $plan.packagePath -ExpectedPackageSha256 $plan.packageSha256 -InstallRoot $InstallRoot -BackupRoot $BackupRoot -DataRoot $DataRoot -RunningProcessNames $RunningProcessNames
-    }
     $providerEntries = @($plan.providerEntries | Where-Object { $null -ne $_ })
-    if ($providerEntries.Count -gt 0) {
-        $providerResult = Install-GW2CitadelProviderSet -Entries $providerEntries -BackupRoot (Join-Path $BackupRoot 'providers') -RunningProcessNames $RunningProcessNames
+    $targets = @($providerEntries | ForEach-Object { $_.targetPath })
+    if ($plan.packagePath) {
+        $targets += @(Get-GW2CitadelStagedPackageTargets -PackagePath $plan.packagePath -ExpectedPackageSha256 $plan.packageSha256 -InstallRoot $InstallRoot -DataRoot $DataRoot)
+    }
+    $journal = New-GW2CitadelCoordinatedInstallJournal -Targets $targets -BackupRoot $BackupRoot
+    try {
+        if ($plan.packagePath) {
+            $packageResult = Install-GW2CitadelStagedPackage -PackagePath $plan.packagePath -ExpectedPackageSha256 $plan.packageSha256 -InstallRoot $InstallRoot -BackupRoot (Join-Path $BackupRoot 'package-transactions') -DataRoot $DataRoot -RunningProcessNames $RunningProcessNames
+        }
+        if ($providerEntries.Count -gt 0) {
+            $providerResult = Install-GW2CitadelProviderSet -Entries $providerEntries -BackupRoot (Join-Path $BackupRoot 'provider-transactions') -RunningProcessNames $RunningProcessNames
+        }
+        if ($plan.arcObservation) {
+            $statePath = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($PendingPlanPath))) 'arc-observation-state.json'
+            Write-GW2CitadelArcObservationState -Path $statePath -Version $plan.arcObservation.version -Md5 $plan.arcObservation.md5 -Sha256 $plan.arcObservation.sha256 -Status 'Installed' | Out-Null
+        }
+    }
+    catch {
+        $installError = $_.Exception
+        $rollbackErrors = @(Restore-GW2CitadelCoordinatedInstallJournal -Journal $journal)
+        if ($rollbackErrors.Count -gt 0) {
+            throw "Coordinated update failed and rollback was incomplete: $($rollbackErrors -join '; '). Original error: $($installError.Message)"
+        }
+        throw $installError
     }
     Remove-Item -LiteralPath $PendingPlanPath -Force
     return [pscustomobject]@{
@@ -911,8 +1096,8 @@ function Invoke-GW2CitadelProductionUpdateCheck {
         [string]$GamePath,
         [string]$InstallRoot = $script:GW2CitadelScriptRoot,
         [string]$DataRoot = (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'GW2Citadel'),
-        [string]$InstalledArcVersion = '',
-        [string]$InstalledArcMd5 = '',
+        [AllowNull()][string]$InstalledArcVersion = $null,
+        [AllowNull()][string]$InstalledArcMd5 = $null,
         [hashtable]$ComponentSourcePaths = @{},
         [scriptblock]$ManifestDownloadAction,
         [scriptblock]$PackageDownloadAction,
@@ -930,6 +1115,11 @@ function Invoke-GW2CitadelProductionUpdateCheck {
             $feed = "$script:GW2CitadelRepositoryOrigin/releases/latest/download/GW2Citadel-visible-marker-preview.json"
             $manifest = Get-GW2CitadelVerifiedRemoteManifest -FeedUrl $feed -PublicKeyPath $PublicKeyPath -WorkRoot $UpdaterRoot -DownloadAction $ManifestDownloadAction
         }
+
+        $arcStatePath = Join-Path $UpdaterRoot 'arc-observation-state.json'
+        $arcState = Read-GW2CitadelArcObservationState -Path $arcStatePath
+        $lastArcVersion = if ($PSBoundParameters.ContainsKey('InstalledArcVersion')) { [string]$InstalledArcVersion } elseif ($arcState) { [string]$arcState.version } else { '' }
+        $lastArcMd5 = if ($PSBoundParameters.ContainsKey('InstalledArcMd5')) { [string]$InstalledArcMd5 } elseif ($arcState) { [string]$arcState.md5 } else { '' }
 
         $package = Stage-GW2CitadelPackage -CurrentVersion $CurrentVersion -Release $manifest.release -StagingRoot (Join-Path $UpdaterRoot 'staging') -DownloadAction $PackageDownloadAction
         $pendingPlan = Join-Path $UpdaterRoot 'pending-update.json'
@@ -950,9 +1140,27 @@ function Invoke-GW2CitadelProductionUpdateCheck {
 
         if (-not $MetadataAction) { $MetadataAction = { Get-DeltaConnectedArcDpsMetadata } }
         $metadata = & $MetadataAction
-        $updateFound = $InstalledArcVersion -cne $metadata.Version -or $InstalledArcMd5 -cne $metadata.Md5
+        $updateFound = $lastArcVersion -cne $metadata.Version -or $lastArcMd5 -cne $metadata.Md5
         if (-not $updateFound) {
-            return [pscustomobject]@{ PackageStatus = $package.Status; ProviderStatus = 'Current'; PendingPlanPath = $pendingPlan }
+            if ($arcState -and $arcState.status -ceq 'Compatibility Pending') {
+                $approvedNow = @($manifest.compatibilitySets | Where-Object {
+                    $_.gameBuild -ceq $GameBuild -and
+                    @($_.components | Where-Object { $_.name -ceq 'arcDPS' -and $_.sha256 -ceq $arcState.sha256 }).Count -eq 1
+                }).Count -gt 0
+                if (-not $approvedNow) {
+                    return [pscustomobject]@{ PackageStatus = $package.Status; ProviderStatus = 'arcDPS update found - compatibility pending'; PendingPlanPath = $pendingPlan }
+                }
+                $updateFound = $true
+            }
+            elseif ($arcState -and $arcState.status -ceq 'Staged') {
+                if (Test-Path -LiteralPath $pendingPlan -PathType Leaf) {
+                    return [pscustomobject]@{ PackageStatus = $package.Status; ProviderStatus = 'Verified for staging'; PendingPlanPath = $pendingPlan }
+                }
+                $updateFound = $true
+            }
+            else {
+                return [pscustomobject]@{ PackageStatus = $package.Status; ProviderStatus = 'Current'; PendingPlanPath = $pendingPlan }
+            }
         }
 
         if (-not $ArcDownloadAction) {
@@ -970,6 +1178,7 @@ function Invoke-GW2CitadelProductionUpdateCheck {
                 @($_.components | Where-Object { $_.name -ceq 'arcDPS' -and $_.sha256 -ceq $arcHash }).Count -eq 1
             })
             if ($sets.Count -eq 0) {
+                Write-GW2CitadelArcObservationState -Path $arcStatePath -Version $metadata.Version -Md5 $metadata.Md5 -Sha256 $arcHash -Status 'Compatibility Pending' | Out-Null
                 return [pscustomobject]@{ PackageStatus = $package.Status; ProviderStatus = 'arcDPS update found - compatibility pending'; PendingPlanPath = $pendingPlan }
             }
 
@@ -989,6 +1198,7 @@ function Invoke-GW2CitadelProductionUpdateCheck {
             }
             $provider = Invoke-GW2CitadelCompatibilityOrchestration -CompatibilitySets @($set) -GameBuild $GameBuild -ComponentSourcePaths $sources -StagingRoot (Join-Path $UpdaterRoot 'provider-staging')
             if ($provider.Status -cne 'Staged') {
+                Write-GW2CitadelArcObservationState -Path $arcStatePath -Version $metadata.Version -Md5 $metadata.Md5 -Sha256 $arcHash -Status 'Compatibility Pending' | Out-Null
                 return [pscustomobject]@{ PackageStatus = $package.Status; ProviderStatus = 'arcDPS update found - compatibility pending'; PendingPlanPath = $pendingPlan }
             }
             $providerEntries = @()
@@ -1031,7 +1241,14 @@ function Invoke-GW2CitadelProductionUpdateCheck {
                 }
             }
             $pending.providerEntries = $providerEntries
+            $pending | Add-Member -NotePropertyName arcObservation -NotePropertyValue ([pscustomobject]@{
+                version = [string]$metadata.Version
+                md5 = [string]$metadata.Md5
+                sha256 = $arcHash
+                status = 'Staged'
+            }) -Force
             $pending | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $pendingPlan -Encoding UTF8
+            Write-GW2CitadelArcObservationState -Path $arcStatePath -Version $metadata.Version -Md5 $metadata.Md5 -Sha256 $arcHash -Status 'Staged' | Out-Null
             return [pscustomobject]@{ PackageStatus = $package.Status; ProviderStatus = 'Verified for staging'; ProviderStage = $provider.Path; PendingPlanPath = $pendingPlan }
         }
         finally {
