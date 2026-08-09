@@ -1,5 +1,8 @@
 .worktrees/
-artifacts/
+artifacts/*
+!artifacts/manifests/
+artifacts/manifests/*
+!artifacts/manifests/GW2Citadel-visible-marker-preview.json
 bin/
 obj/
 TestResults/

@@ -1,10 +1,33 @@
 GW2Citadel Security and Distribution Notes
 
-This core package does not bundle, download, extract, or install third-party game add-ons.
-It does not include command scripts, debug symbols, combat logs, browser cache, or third-party executables.
+Official origin
+---------------
+Only use https://github.com/gameforgecollective/GW2Citadel. The visible-marker preview manifest rejects replacement repository URLs and requires a 64-character SHA-256 for every release artifact. This local preview is not digitally code-signed, so Windows or antivirus reputation warnings remain possible.
 
-Optional arcDPS providers and Elite Insights must be obtained manually from their official projects. Review those projects and their licenses before installation.
+Local capture and privacy
+-------------------------
+Visible Marker Mirror is opt-in and processes a cropped Guild Wars 2 minimap locally. Normal operation does not save or upload gameplay frames. No marker positions, API keys, account information, combat/provider data, or browser data leave the PC. A diagnostic image is written only after separate confirmation, only to the exact path shown, and contains one cropped minimap frame rather than the full screen.
 
-Verify this package using SHA256.txt. Every file distributed in this folder is listed there.
+Update and installation boundary
+--------------------------------
+An updater session checks at startup and every 20 minutes with a single-flight lock. A newer package may enter private local staging only after fixed-origin and SHA-256 validation. Network, manifest, or hash failure leaves the current installation untouched. Staging is not installation.
 
-Because GW2Citadel is not digitally code-signed, Windows or antivirus products may still show a reputation warning. A warning alone is not proof of malware, but users should only run files downloaded from the official Game Forge Collective GitHub repository.
+No DLL or application file is replaced while the Guild Wars 2 launcher, Guild Wars 2, or GW2Citadel is active. Installation creates a recoverable backup, verifies extracted and installed file hashes, repairs only disposable marker-cache data when its schema is incompatible, and rolls back on post-install failure.
+
+ArenaNet-owned files are read-only. GW2Citadel never writes Gw2-64.exe, Gw2.exe, .dat files, or ArenaNet package files. Only the official Guild Wars 2 launcher updates the game. A detected game-build change pauses add-on installation until launcher/game processes are closed and the full compatibility set validates.
+
+arcDPS and provider compatibility
+---------------------------------
+The updater may read deltaConnected's official d3d11.dll.version and MD5 metadata to detect change, but MD5 never authorizes installation. Downloaded content is not executed during verification. An exact SHA-256 is required for arcDPS, arcdps_bridge, the healing provider, the boon provider, and Extras in one manifest entry before any set is staged.
+
+The retained bridge repair is arcdps_bridge v1.0.4 with SHA-256 FEEF82565BCA5F0ED72B3CB7C997C9D3BF70F8522E1BA4A6450A9E3B55BC2BA4. No other provider download or hash is approved in this preview manifest. Unlisted builds remain Compatibility Pending instead of being installed.
+
+Self-repair and removal
+-----------------------
+GW2Citadel-Self-Repair.ps1 supports a read-only -CheckOnly mode, verified bridge repair, timestamped backup, and -Restore. Close the launcher, game, and GW2Citadel before repair or restore.
+
+Disable capture with the VISIBLE GW2 MARKERS switch. To remove local updater state, delete %LOCALAPPDATA%\GW2Citadel\Updater and the disposable %LOCALAPPDATA%\GW2Citadel\marker-cache after closing the applications. Never remove Guild Wars 2 files as part of GW2Citadel uninstall.
+
+Risk notice
+-----------
+GW2Citadel is independent and is not affiliated with or endorsed by ArenaNet or NCSOFT. Screen capture, overlays, and third-party add-ons may be affected by future policy or client changes. Players are responsible for current ArenaNet rules and should disable the preview if its use is disallowed.

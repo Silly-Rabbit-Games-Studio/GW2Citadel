@@ -21,6 +21,36 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\GW2Citadel-ExitCrash-Fixer
 
 The fixer verifies the patched DLL with SHA-256 and creates a timestamped backup before installation. To undo it, add `-Restore` to the command. The patch is for `arcdps_bridge` v1.0.4 and does not change the bridge protocol.
 
+## Visible Marker Mirror preview
+
+`v0.2.0-preview.4` is a local Windows testing build, not a final release. Its optional **VISIBLE GW2 MARKERS** control mirrors only friendly marker icons that are visibly present inside the Guild Wars 2 minimap crop. Supported types are commander tags, party/squad dots, mentor tags, and squad map markers.
+
+- The feature is off until you opt in. **Show All Commander Tags** only affects public commander tags that Guild Wars 2 visibly rendered; turning it off removes them after the two-frame confirmation window.
+- The Balanced default samples the minimap at 5 FPS. Low and Smooth are optional capture-rate choices. North-up and rotating minimaps use approximate screen-to-map alignment, so icons are labeled **VISIBLE / APPROXIMATE** rather than presented as exact positions.
+- Capture and marker presentation pause or clear on minimize, game exit, map change, stale frames, low confidence, or an invalid minimap crop. Private or enemy locations that are not visibly rendered cannot be produced by this feature.
+- Normal operation stores no screenshot or gameplay frame. The one-frame diagnostic requires a separate confirmation, saves only the cropped minimap to the destination shown in the prompt, and never captures chat, an account name, an API key, or the rest of the screen.
+- Frames, recognized positions, API keys, account information, and provider data stay on the PC. GW2Citadel does not upload marker-mirror data.
+
+Screen capture and overlays may be affected by future ArenaNet policy or client changes. This independent preview is not endorsed by ArenaNet; stop using the feature if ArenaNet guidance disallows it.
+
+### Preview updater and self-repair
+
+The preview manifest is fixed to `https://github.com/gameforgecollective/GW2Citadel`. An updater session checks once when it starts and then exactly every 20 minutes, with a single-flight lock preventing overlapping checks. It may download a newer ZIP into private local staging only when the version is newer and the manifest SHA-256 matches. A network or hash failure leaves the current installation unchanged.
+
+Installation is never hot-swapped. The Guild Wars 2 launcher, Guild Wars 2, and GW2Citadel must all be closed first. The installer verifies the extracted file manifest, creates a recoverable backup, repairs only disposable marker-cache schema data, verifies installed hashes, and rolls back if validation fails. `Gw2-64.exe`, `.dat` files, and ArenaNet package files are read-only; only the official Guild Wars 2 launcher patches game files.
+
+The arcDPS watcher reads deltaConnected's official `.version` and MD5 metadata but MD5 only detects change—it never authorizes installation. A downloaded DLL is not executed during verification. arcDPS, the retained bridge, healing provider, boon provider, and Extras provider must all match one complete manifest-defined SHA-256 compatibility set before the set can enter staging. This preview intentionally ships with no invented provider hashes, so new arcDPS/provider builds display **arcDPS update found - compatibility pending** until an approved five-component entry exists.
+
+Run a read-only bridge and configuration check with:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\GW2Citadel-Self-Repair.ps1 -CheckOnly -GamePath "C:\Guild Wars 2"
+```
+
+Run the optional updater session with `-RunUpdateScheduler`. Run bridge repair only after all three applications above are closed. Repair preserves the known v1.0.4 shutdown-fix hash and creates timestamped bridge/configuration backups; `-Restore` restores the newest backups.
+
+To disable the marker mirror, turn **VISIBLE GW2 MARKERS** off. To remove the preview, close both applications, delete the extracted GW2Citadel preview folder, and delete `%LOCALAPPDATA%\GW2Citadel\Updater` plus `%LOCALAPPDATA%\GW2Citadel\marker-cache` if you also want staged packages, backups, and disposable caches removed. Do not delete Guild Wars 2 or ArenaNet files. Use self-repair `-Restore` first if you installed the optional bridge repair and want the previous bridge back.
+
 ## Interface
 
 The compact combat and player table opens automatically. Use **MORE** to access:
@@ -53,7 +83,7 @@ The v0.1.54.2 hotfix adds a verified, reversible fix for the `arcdps_bridge.dll`
 
 ## Installation
 
-1. Download `GW2Citadel-v0.1.53.1-Hotfix.zip`.
+1. Download the package named on the Releases page (the stable hotfix is `GW2Citadel-v0.1.54.2-Exit-Crash-Hotfix.zip`).
 2. Extract the complete ZIP into a normal folder.
 3. Keep all included files and folders together.
 4. Run `GW2Citadel.exe`.
