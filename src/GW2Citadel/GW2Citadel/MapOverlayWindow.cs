@@ -33,6 +33,8 @@ public sealed class MapOverlayWindow : Window
     private int _mapId;
     private int _zoom = 7;
     private bool _rendering;
+    private MapPoint _lastRenderedPoint = MapPoint.Invalid;
+    private int _lastRenderedZoom = -1;
 
     public MapOverlayWindow(double left, double top)
     {
@@ -120,6 +122,24 @@ public sealed class MapOverlayWindow : Window
             _status.Text = gameRunning ? "Guild Wars 2 detected - waiting for Mumble Link" : "Waiting for Guild Wars 2 and Mumble Link";
             return;
         }
+        double facing = MapCoordinateConverter.FacingDegrees(state.AvatarFront);
+        _playerArrow.RenderTransform = new RotateTransform(facing);
+        if (_metadata is not null && _mapId == state.MapId)
+        {
+            MapPoint current = MapCoordinateConverter.ToContinent(state.AvatarPosition, _metadata);
+            if (current.IsValid)
+            {
+                if (_lastRenderedPoint.IsValid)
+                {
+                    double scale = Math.Pow(2, _zoom - MinimapLayout.MaximumZoom);
+                    _mapCanvas.RenderTransform = new TranslateTransform(
+                        (_lastRenderedPoint.X - current.X) * scale,
+                        (_lastRenderedPoint.Y - current.Y) * scale);
+                }
+                _status.Text = $"{_metadata.Name}  |  {current.X:0}, {current.Y:0}  |  Zoom {_zoom}  |  {TyrianClock.GetPhase(DateTimeOffset.UtcNow)}";
+                if (!MinimapRefreshPolicy.ShouldReloadTiles(_lastRenderedPoint, current, _lastRenderedZoom, _zoom)) return;
+            }
+        }
         if (_rendering) return;
         _renderCancellation = new CancellationTokenSource();
         _rendering = true;
@@ -150,6 +170,7 @@ public sealed class MapOverlayWindow : Window
             }
             token.ThrowIfCancellationRequested();
             _mapCanvas.Children.Clear();
+            _mapCanvas.RenderTransform = Transform.Identity;
             foreach (var tile in images)
             {
                 var bitmap = new BitmapImage();
@@ -164,6 +185,8 @@ public sealed class MapOverlayWindow : Window
                 _mapCanvas.Children.Add(image);
             }
             _playerArrow.RenderTransform = new RotateTransform(view.FacingDegrees);
+            _lastRenderedPoint = view.PlayerContinent;
+            _lastRenderedZoom = view.Zoom;
             _status.Text = $"{view.MapName}  |  {view.PlayerContinent.X:0}, {view.PlayerContinent.Y:0}  |  Zoom {view.Zoom}  |  {view.TyrianPhase}";
         }
         catch (OperationCanceledException) { }

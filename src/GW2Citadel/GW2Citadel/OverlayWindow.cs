@@ -14,6 +14,7 @@ using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using GW2Citadel.Core;
+using GW2Citadel.Map;
 
 namespace GW2Citadel;
 
@@ -117,7 +118,7 @@ public class OverlayWindow : Window, IComponentConnector
 					linkIndicator2.ToolTip = toolTip;
 				}
 				_map.UpdatePosition(state, flag);
-				await Task.Delay(500, _shutdown.Token);
+				await Task.Delay(MinimapRefreshPolicy.PositionInterval, _shutdown.Token);
 			}
 		}
 		catch (OperationCanceledException)
