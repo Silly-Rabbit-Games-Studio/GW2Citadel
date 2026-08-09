@@ -17,7 +17,8 @@ public static class WvwStatusFormatter
         return
         [
             "WORLD VS. WORLD",
-            $"{account.WorldName}  |  Rank {account.WvwRank}",
+            $"{account.DisplayTeamName}  |  Rank {account.WvwRank}",
+            $"Legacy world: {account.WorldName}",
             $"Your team: {TeamName(state.AssignedTeam)}  |  Match {state.MatchId}",
             $"Score  R {state.Scores.Red:N0}  G {state.Scores.Green:N0}  B {state.Scores.Blue:N0}",
             $"Objectives  R {red}  G {green}  B {blue}",

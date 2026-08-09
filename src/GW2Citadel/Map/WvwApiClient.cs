@@ -18,7 +18,7 @@ public sealed class WvwApiClient
 
     public async Task<WvwAccountContext> LoadAccountContextAsync(string apiKey, CancellationToken token)
     {
-        using var accountRequest = Authorized("v2/account", apiKey);
+        using var accountRequest = Authorized("v2/account?v=2024-07-20T01:00:00.000Z", apiKey);
         using HttpResponseMessage accountResponse = await _client.SendAsync(accountRequest, token);
         accountResponse.EnsureSuccessStatusCode();
         string accountJson = await accountResponse.Content.ReadAsStringAsync(token);
@@ -26,15 +26,24 @@ public sealed class WvwApiClient
         int worldId = account.RootElement.GetProperty("world").GetInt32();
         using HttpResponseMessage worldResponse = await _client.GetAsync($"v2/worlds/{worldId}", token);
         worldResponse.EnsureSuccessStatusCode();
-        return ParseAccount(accountJson, await worldResponse.Content.ReadAsStringAsync(token));
+        string wvwJson = "{}";
+        using (var wvwRequest = Authorized("v2/account/wvw", apiKey))
+        using (HttpResponseMessage wvwResponse = await _client.SendAsync(wvwRequest, token))
+        {
+            if (wvwResponse.IsSuccessStatusCode)
+            {
+                wvwJson = await wvwResponse.Content.ReadAsStringAsync(token);
+            }
+        }
+        return ParseAccount(accountJson, await worldResponse.Content.ReadAsStringAsync(token), wvwJson);
     }
 
     public async Task<CompetitiveMapState> LoadMatchAsync(WvwAccountContext account, CancellationToken token)
     {
-        using HttpResponseMessage response = await _client.GetAsync($"v2/wvw/matches?world={account.WorldId}", token);
+        using HttpResponseMessage response = await _client.GetAsync($"v2/wvw/matches?world={account.MatchmakingId}", token);
         response.EnsureSuccessStatusCode();
         WvwMatchDocument document = ParseMatch(await response.Content.ReadAsStringAsync(token));
-        return WvwMatchResolver.Resolve(account.WorldId, document, DateTimeOffset.UtcNow);
+        return WvwMatchResolver.Resolve(account.MatchmakingId, document, DateTimeOffset.UtcNow);
     }
 
     private static HttpRequestMessage Authorized(string uri, string key)
@@ -44,16 +53,31 @@ public sealed class WvwApiClient
         return request;
     }
 
-    public static WvwAccountContext ParseAccount(string accountJson, string worldJson)
+    public static WvwAccountContext ParseAccount(string accountJson, string worldJson, string wvwJson = "{}")
     {
         using JsonDocument account = JsonDocument.Parse(accountJson);
         using JsonDocument world = JsonDocument.Parse(worldJson);
-        int rank = account.RootElement.TryGetProperty("wvw_rank", out JsonElement rankElement)
-            ? rankElement.GetInt32() : 0;
+        using JsonDocument accountWvw = JsonDocument.Parse(wvwJson);
+        int teamId = 0;
+        int rank = 0;
+        if (account.RootElement.TryGetProperty("wvw", out JsonElement nestedWvw))
+        {
+            if (nestedWvw.TryGetProperty("team_id", out JsonElement nestedTeam)) teamId = nestedTeam.GetInt32();
+            if (nestedWvw.TryGetProperty("rank", out JsonElement nestedRank)) rank = nestedRank.GetInt32();
+        }
+        if (rank == 0 && account.RootElement.TryGetProperty("wvw_rank", out JsonElement legacyRank))
+            rank = legacyRank.GetInt32();
+        string guildId = "";
+        if (accountWvw.RootElement.TryGetProperty("team", out JsonElement team)) teamId = team.GetInt32();
+        if (accountWvw.RootElement.TryGetProperty("guild", out JsonElement guild) && guild.ValueKind == JsonValueKind.String)
+            guildId = guild.GetString() ?? "";
         return new WvwAccountContext(
             account.RootElement.GetProperty("world").GetInt32(),
             world.RootElement.GetProperty("name").GetString() ?? "Unknown world",
-            rank);
+            rank,
+            teamId,
+            TeamName(teamId),
+            guildId);
     }
 
     public static WvwMatchDocument ParseMatch(string json)
@@ -98,5 +122,22 @@ public sealed class WvwApiClient
         "green" => CompetitiveTeam.Green,
         "blue" => CompetitiveTeam.Blue,
         _ => CompetitiveTeam.None
+    };
+
+    public static string TeamName(int teamId) => teamId switch
+    {
+        11001 => "Moogooloo",
+        11002 => "Rall's Rest",
+        11003 => "Domain of Torment",
+        11004 => "Yohlon Haven",
+        11005 => "Tombs of Drascir",
+        11006 => "Hall of Judgment",
+        11007 => "Throne of Balthazar",
+        11008 => "Dwayna's Temple",
+        11009 => "Abaddon's Prison",
+        11010 => "Cathedral of Blood",
+        11011 => "Lutgardis Conservatory",
+        11012 => "Mosswood",
+        _ => teamId > 0 ? $"WvW Team {teamId}" : ""
     };
 }

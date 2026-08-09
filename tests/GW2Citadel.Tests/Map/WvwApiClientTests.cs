@@ -18,6 +18,21 @@ public sealed class WvwApiClientTests
     }
 
     [Fact]
+    public void ParsesWorldRestructuringTeamAndSelectedGuild()
+    {
+        WvwAccountContext account = WvwApiClient.ParseAccount(
+            "{\"world\":1001,\"wvw\":{\"team_id\":11009,\"rank\":1525}}",
+            "{\"id\":1001,\"name\":\"Anvil Rock\"}",
+            "{\"team\":11009,\"guild\":\"guild-id\"}");
+
+        Assert.Equal(11009, account.MatchmakingId);
+        Assert.Equal("Abaddon's Prison", account.TeamName);
+        Assert.Equal("guild-id", account.GuildId);
+        Assert.Equal(1525, account.WvwRank);
+        Assert.Equal("Anvil Rock", account.WorldName);
+    }
+
+    [Fact]
     public void ParsesMatchScoresWorldsAndObjectives()
     {
         const string json = """
