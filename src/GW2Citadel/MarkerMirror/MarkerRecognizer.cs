@@ -97,22 +97,34 @@ public sealed class MarkerRecognizer
             ref best,
             MarkerKind.Commander,
             settings.Commanders,
-            CommanderShapeScore(component, width, height, fill));
+            ShapeScoreWithSilhouette(
+                ShapeScore(component.Area, width, height, fill, 25, 80, 7, 13, 9, 4, 0.51, 0.20, 0.38, 0.66),
+                component.DiamondSilhouette,
+                0.90));
         Consider(
             ref best,
             MarkerKind.PartyAndSquad,
             settings.PartyAndSquad,
-            ShapeScore(component.Area, width, height, fill, 7, 35, 3, 7, 5, 2, 0.84, 0.28, 0.45, 1));
+            ShapeScoreWithSilhouette(
+                ShapeScore(component.Area, width, height, fill, 7, 35, 3, 7, 5, 2, 0.84, 0.28, 0.45, 1),
+                component.DotSilhouette,
+                0.90));
         Consider(
             ref best,
             MarkerKind.Mentor,
             settings.Mentors,
-            ShapeScore(component.Area, width, height, fill, 25, 85, 9, 15, 11, 4, 0.34, 0.16, 0.20, 0.50));
+            ShapeScoreWithSilhouette(
+                ShapeScore(component.Area, width, height, fill, 25, 85, 9, 15, 11, 4, 0.34, 0.16, 0.20, 0.50),
+                component.StarSilhouette,
+                0.90));
         Consider(
             ref best,
             MarkerKind.SquadMarker,
             settings.SquadMarkers,
-            ShapeScore(component.Area, width, height, fill, 20, 121, 5, 11, 7, 3, 1, 0.22, 0.70, 1));
+            ShapeScoreWithSilhouette(
+                ShapeScore(component.Area, width, height, fill, 20, 121, 5, 11, 7, 3, 1, 0.22, 0.70, 1),
+                component.SquareSilhouette,
+                1));
 
         if (best is null)
         {
@@ -180,39 +192,17 @@ public sealed class MarkerRecognizer
         return (0.4 * spanScore) + (0.25 * aspectScore) + (0.35 * fillScore);
     }
 
-    private static double CommanderShapeScore(
-        MarkerComponent component,
-        int width,
-        int height,
-        double fill)
+    private static double ShapeScoreWithSilhouette(
+        double baseScore,
+        double silhouetteScore,
+        double minimumSilhouette)
     {
-        double baseScore = ShapeScore(
-            component.Area,
-            width,
-            height,
-            fill,
-            25,
-            80,
-            7,
-            13,
-            9,
-            4,
-            0.51,
-            0.20,
-            0.38,
-            0.66);
-        if (baseScore < 0)
+        if (baseScore < 0 || silhouetteScore < minimumSilhouette)
         {
             return -1;
         }
 
-        double continuity = Math.Clamp(
-            component.OrthogonalAdjacencies / (double)component.Area,
-            0,
-            1);
-        return continuity < 0.75
-            ? -1
-            : (0.6 * baseScore) + (0.4 * continuity);
+        return (0.6 * baseScore) + (0.4 * silhouetteScore);
     }
 
     private static MarkerComponent MeasureComponent(
@@ -237,6 +227,9 @@ public sealed class MarkerRecognizer
             0,
             0,
             0,
+            0,
+            0,
+            0,
             0);
 
         while (head < tail)
@@ -244,18 +237,7 @@ public sealed class MarkerRecognizer
             int index = queue[head++];
             int x = index % width;
             int y = index / width;
-            int orthogonalAdjacencies = 0;
-            if (x > 0 && candidates[index - 1])
-            {
-                orthogonalAdjacencies++;
-            }
-
-            if (y > 0 && candidates[index - width])
-            {
-                orthogonalAdjacencies++;
-            }
-
-            component = component.Add(x, y, colorScores[index], orthogonalAdjacencies);
+            component = component.Add(x, y, colorScores[index]);
 
             for (int deltaY = -1; deltaY <= 1; deltaY++)
             {
@@ -283,7 +265,76 @@ public sealed class MarkerRecognizer
             }
         }
 
-        return component;
+        return component.WithSilhouettes(
+            ScoreSilhouette(queue, tail, width, component, MarkerSilhouette.Diamond),
+            ScoreSilhouette(queue, tail, width, component, MarkerSilhouette.Dot),
+            ScoreSilhouette(queue, tail, width, component, MarkerSilhouette.Star),
+            ScoreSilhouette(queue, tail, width, component, MarkerSilhouette.Square));
+    }
+
+    private static double ScoreSilhouette(
+        int[] componentPixels,
+        int componentPixelCount,
+        int frameWidth,
+        MarkerComponent component,
+        MarkerSilhouette silhouette)
+    {
+        int componentWidth = component.MaxX - component.MinX + 1;
+        int componentHeight = component.MaxY - component.MinY + 1;
+        int expectedPixels = 0;
+        for (int y = 0; y < componentHeight; y++)
+        {
+            for (int x = 0; x < componentWidth; x++)
+            {
+                if (MatchesSilhouette(x, y, componentWidth, componentHeight, silhouette))
+                {
+                    expectedPixels++;
+                }
+            }
+        }
+
+        int intersection = 0;
+        for (int index = 0; index < componentPixelCount; index++)
+        {
+            int pixelIndex = componentPixels[index];
+            int localX = (pixelIndex % frameWidth) - component.MinX;
+            int localY = (pixelIndex / frameWidth) - component.MinY;
+            if (MatchesSilhouette(localX, localY, componentWidth, componentHeight, silhouette))
+            {
+                intersection++;
+            }
+        }
+
+        return (2d * intersection) / (component.Area + expectedPixels);
+    }
+
+    private static bool MatchesSilhouette(
+        int x,
+        int y,
+        int width,
+        int height,
+        MarkerSilhouette silhouette)
+    {
+        if (silhouette == MarkerSilhouette.Square)
+        {
+            return true;
+        }
+
+        const double alignmentTolerance = 1e-9;
+        double normalizedX = width == 1 ? 0 : ((2d * x) / (width - 1)) - 1;
+        double normalizedY = height == 1 ? 0 : ((2d * y) / (height - 1)) - 1;
+        return silhouette switch
+        {
+            MarkerSilhouette.Diamond =>
+                Math.Abs(normalizedX) + Math.Abs(normalizedY) <= 1 + alignmentTolerance,
+            MarkerSilhouette.Dot =>
+                (normalizedX * normalizedX) + (normalizedY * normalizedY) <= 1.25 + alignmentTolerance,
+            MarkerSilhouette.Star =>
+                Math.Abs(normalizedX) <= alignmentTolerance ||
+                Math.Abs(normalizedY) <= alignmentTolerance ||
+                Math.Abs(Math.Abs(normalizedX) - Math.Abs(normalizedY)) <= alignmentTolerance,
+            _ => false
+        };
     }
 
     private static bool IsFriendlyMarkerColor(HsvColor color)
@@ -338,6 +389,14 @@ public sealed class MarkerRecognizer
 
     private readonly record struct HsvColor(double Hue, double Saturation, double Value);
 
+    private enum MarkerSilhouette
+    {
+        Diamond,
+        Dot,
+        Star,
+        Square
+    }
+
     private readonly record struct MarkerComponent(
         int Area,
         int MinX,
@@ -347,13 +406,15 @@ public sealed class MarkerRecognizer
         long SumX,
         long SumY,
         double ColorScoreTotal,
-        int OrthogonalAdjacencies)
+        double DiamondSilhouette,
+        double DotSilhouette,
+        double StarSilhouette,
+        double SquareSilhouette)
     {
         public MarkerComponent Add(
             int x,
             int y,
-            double colorScore,
-            int orthogonalAdjacencies) =>
+            double colorScore) =>
             new(
                 Area + 1,
                 Math.Min(MinX, x),
@@ -363,6 +424,22 @@ public sealed class MarkerRecognizer
                 SumX + x,
                 SumY + y,
                 ColorScoreTotal + colorScore,
-                OrthogonalAdjacencies + orthogonalAdjacencies);
+                DiamondSilhouette,
+                DotSilhouette,
+                StarSilhouette,
+                SquareSilhouette);
+
+        public MarkerComponent WithSilhouettes(
+            double diamondSilhouette,
+            double dotSilhouette,
+            double starSilhouette,
+            double squareSilhouette) =>
+            this with
+            {
+                DiamondSilhouette = diamondSilhouette,
+                DotSilhouette = dotSilhouette,
+                StarSilhouette = starSilhouette,
+                SquareSilhouette = squareSilhouette
+            };
     }
 }

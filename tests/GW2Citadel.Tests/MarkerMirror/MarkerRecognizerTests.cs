@@ -125,6 +125,48 @@ public sealed class MarkerRecognizerTests
         Assert.Empty(markers);
     }
 
+    [Theory]
+    [InlineData(WrongSilhouette.HollowCommanderSquare)]
+    [InlineData(WrongSilhouette.PerforatedPartyDot)]
+    [InlineData(WrongSilhouette.HollowMentorSquare)]
+    [InlineData(WrongSilhouette.PuncturedSquadSquare)]
+    [InlineData(WrongSilhouette.PuncturedLargeSquadSquare)]
+    public void RecognizeRejectsSameColorWrongSilhouettes(WrongSilhouette silhouette)
+    {
+        PixelFrame frame = Frame(
+            pixels =>
+            {
+                switch (silhouette)
+                {
+                    case WrongSilhouette.HollowCommanderSquare:
+                        DrawHollowSquare(pixels, centerX: 12, centerY: 12, radius: 4, CommanderPink);
+                        break;
+                    case WrongSilhouette.PerforatedPartyDot:
+                        DrawPerforatedSquare(pixels, centerX: 12, centerY: 12, radius: 2, PartyGreen);
+                        break;
+                    case WrongSilhouette.HollowMentorSquare:
+                        DrawHollowSquare(pixels, centerX: 20, centerY: 14, radius: 5, MentorGold);
+                        break;
+                    case WrongSilhouette.PuncturedSquadSquare:
+                        DrawSquare(pixels, centerX: 32, centerY: 24, radius: 3, SquadBlue);
+                        SetPixel(pixels, 32, 24, Terrain);
+                        break;
+                    case WrongSilhouette.PuncturedLargeSquadSquare:
+                        DrawSquare(pixels, centerX: 32, centerY: 24, radius: 5, SquadBlue);
+                        SetPixel(pixels, 32, 24, Terrain);
+                        break;
+                    default:
+                        throw new ArgumentOutOfRangeException(nameof(silhouette));
+                }
+            });
+
+        IReadOnlyList<RecognizedMarker> markers = new MarkerRecognizer().Recognize(
+            frame,
+            new VisibleMarkerSettings(Enabled: true));
+
+        Assert.Empty(markers);
+    }
+
     [Fact]
     public void RecognizeRejectsBrightNeutralTerrainPatterns()
     {
@@ -252,6 +294,36 @@ public sealed class MarkerRecognizerTests
         }
     }
 
+    private static void DrawPerforatedSquare(
+        uint[] pixels,
+        int centerX,
+        int centerY,
+        int radius,
+        uint color)
+    {
+        DrawSquare(pixels, centerX, centerY, radius, color);
+        SetPixel(pixels, centerX - 1, centerY - 1, Terrain);
+        SetPixel(pixels, centerX + 1, centerY - 1, Terrain);
+        SetPixel(pixels, centerX - 1, centerY + 1, Terrain);
+        SetPixel(pixels, centerX + 1, centerY + 1, Terrain);
+    }
+
+    private static void DrawHollowSquare(
+        uint[] pixels,
+        int centerX,
+        int centerY,
+        int radius,
+        uint color)
+    {
+        for (int offset = -radius; offset <= radius; offset++)
+        {
+            SetPixel(pixels, centerX + offset, centerY - radius, color);
+            SetPixel(pixels, centerX + offset, centerY + radius, color);
+            SetPixel(pixels, centerX - radius, centerY + offset, color);
+            SetPixel(pixels, centerX + radius, centerY + offset, color);
+        }
+    }
+
     private static void SetPixel(uint[] pixels, int x, int y, uint color)
     {
         const int width = 48;
@@ -260,5 +332,14 @@ public sealed class MarkerRecognizerTests
         {
             pixels[(y * width) + x] = color;
         }
+    }
+
+    public enum WrongSilhouette
+    {
+        HollowCommanderSquare,
+        PerforatedPartyDot,
+        HollowMentorSquare,
+        PuncturedSquadSquare,
+        PuncturedLargeSquadSquare
     }
 }
