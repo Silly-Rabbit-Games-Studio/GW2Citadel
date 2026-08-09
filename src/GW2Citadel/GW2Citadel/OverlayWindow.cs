@@ -15,6 +15,7 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using GW2Citadel.Core;
 using GW2Citadel.Map;
+using GW2Citadel.Statistics;
 
 namespace GW2Citadel;
 
@@ -32,11 +33,15 @@ public class OverlayWindow : Window, IComponentConnector
 
 	private readonly HealingProviderClient _healingProvider = new HealingProviderClient();
 
+	private readonly CombatEventNormalizer _normalizer = new CombatEventNormalizer();
+
 	private readonly CancellationTokenSource _shutdown = new CancellationTokenSource();
 
 	private MapOverlayWindow _map;
 
 	private StatisticsWindow _statistics;
+
+	private CitadelSettings _settings = new CitadelSettings();
 
 	private bool _stayOnTop = true;
 
@@ -57,9 +62,9 @@ public class OverlayWindow : Window, IComponentConnector
 
 	private async void OnLoaded(object sender, RoutedEventArgs e)
 	{
-		CitadelSettings settings = SettingsStore.LoadOrCreate();
-		_map = new MapOverlayWindow(24.0, 100.0, settings.VisibleMarkers);
-		_statistics = new StatisticsWindow(340.0, 100.0);
+		_settings = SettingsStore.LoadOrCreate();
+		_map = new MapOverlayWindow(24.0, 100.0, _settings.VisibleMarkers);
+		_statistics = new StatisticsWindow(340.0, 100.0, _settings.ColumnDetail);
 		_bridge.ConnectionChanged += delegate(bool connected, string message)
 		{
 			((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)(Action)delegate
@@ -69,9 +74,11 @@ public class OverlayWindow : Window, IComponentConnector
 		};
 		_bridge.EventReceived += delegate(JsonElement message)
 		{
+			var records = _normalizer.NormalizeArc(message, DateTimeOffset.UtcNow);
 			((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)(Action)delegate
 			{
-				_statistics.ApplyBridgeEvent(message);
+				foreach (NormalizedCombatEvent record in records)
+					_statistics.Apply(record);
 			}, Array.Empty<object>());
 		};
 		_bridge.Start();
@@ -84,14 +91,15 @@ public class OverlayWindow : Window, IComponentConnector
 		};
 		_healingProvider.EventReceived += delegate(JsonElement message)
 		{
+			var records = _normalizer.NormalizeHealing(message, DateTimeOffset.UtcNow);
 			((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)(Action)delegate
 			{
-				_statistics.ApplyHealingProviderEvent(message);
+				foreach (NormalizedCombatEvent record in records)
+					_statistics.Apply(record);
 			}, Array.Empty<object>());
 		};
 		_healingProvider.Start();
 		_statistics.Select(StatisticsTab.Combat);
-		_statistics.SetDetailedColumns(show: false);
 		_statistics.Show();
 		try
 		{
@@ -162,10 +170,8 @@ public class OverlayWindow : Window, IComponentConnector
 		contextMenu.Items.Add(MakeStatisticsItem("BOONS", StatisticsTab.Boons));
 		contextMenu.Items.Add(MakeStatisticsItem("NPCS", StatisticsTab.Npcs));
 		contextMenu.Items.Add(MakeStatisticsItem("WVW SIEGE", StatisticsTab.Siege));
-		contextMenu.Items.Add(MakeActionItem(_statistics.DetailedColumns ? "HIDE EXTRA COLUMNS" : "SHOW ALL COLUMNS", delegate
-		{
-			_statistics.SetDetailedColumns(!_statistics.DetailedColumns);
-		}));
+		contextMenu.Items.Add(MakeStatisticsItem("REAL TIME", StatisticsTab.RealTime));
+		contextMenu.Items.Add(MakeColumnDetailSliderItem());
 		contextMenu.Items.Add(new Separator());
 		contextMenu.Items.Add(MakeActionItem("TOOLS AND GUIDES", delegate
 		{
@@ -177,8 +183,38 @@ public class OverlayWindow : Window, IComponentConnector
 		}));
 		contextMenu.Items.Add(new Separator());
 		contextMenu.Items.Add(MakeActionItem("RESET ENCOUNTER", _statistics.ResetEncounter));
+		contextMenu.Items.Add(MakeActionItem("CLEAR REAL TIME FEED", _statistics.ClearRealTimeFeed));
 		contextMenu.Items.Add(MakeAutoResetSliderItem());
 		contextMenu.IsOpen = true;
+	}
+
+	private MenuItem MakeColumnDetailSliderItem()
+	{
+		var label = new TextBlock { Margin = new Thickness(4, 2, 4, 2) };
+		var slider = new Slider
+		{
+			Minimum = 0,
+			Maximum = 2,
+			Value = (int)_statistics.ColumnDetail,
+			TickFrequency = 1,
+			IsSnapToTickEnabled = true,
+			Width = 180,
+			Margin = new Thickness(6, 2, 6, 6)
+		};
+		void ApplyLevel()
+		{
+			var level = (ColumnDetailLevel)(int)Math.Round(slider.Value);
+			label.Text = $"COLUMN DETAIL: {level.ToString().ToUpperInvariant()}";
+			_statistics.SetColumnDetail(level);
+			_settings = _settings with { ColumnDetail = level };
+			SettingsStore.Save(_settings);
+		}
+		slider.ValueChanged += delegate { ApplyLevel(); };
+		ApplyLevel();
+		var panel = new StackPanel();
+		panel.Children.Add(label);
+		panel.Children.Add(slider);
+		return new MenuItem { Header = panel, StaysOpenOnClick = true };
 	}
 
 	private MenuItem MakeAutoResetSliderItem()
@@ -209,7 +245,8 @@ public class OverlayWindow : Window, IComponentConnector
 				(object)MakeStatisticsItem("HEALING", StatisticsTab.Healing),
 				(object)MakeStatisticsItem("BOONS", StatisticsTab.Boons),
 				(object)MakeStatisticsItem("NPCS", StatisticsTab.Npcs),
-				(object)MakeStatisticsItem("WVW SIEGE", StatisticsTab.Siege)
+				(object)MakeStatisticsItem("WVW SIEGE", StatisticsTab.Siege),
+				(object)MakeStatisticsItem("REAL TIME", StatisticsTab.RealTime)
 			},
 			IsOpen = true
 		};
