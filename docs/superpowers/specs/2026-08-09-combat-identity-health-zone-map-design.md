@@ -118,6 +118,10 @@ Features:
 - remain movable and resizable from a 280 by 280 compact minimum to a 700 by 700 expanded maximum;
 - prioritize the map surface, with controls collapsed into a narrow edge or bottom strip;
 - automatically load the current map from the Mumble Link map ID;
+- detect whether the current map is PvE, PvP, or WvW and display that mode clearly;
+- display the exact current PvE open-world map, city, lobby, or supported instance map;
+- display the current PvP lobby or arena map when official map tiles and bounds are available;
+- display the current WvW borderland, Edge of the Mists map, or Eternal Battlegrounds rather than a fixed WvW overview;
 - render official top-down map tiles and public map metadata;
 - show the local player with a facing-direction marker;
 - pan, zoom, center on player, and filter marker categories;
@@ -132,6 +136,8 @@ Features:
 - stop position refresh while Guild Wars 2 is closed or Mumble Link is stale.
 
 The Tyrian clock is calculated locally from the published game cycle and does not display the computer's local time. The position overlay should update smoothly but no faster than necessary. Map metadata and tiles use local caching. Network refresh and rendering pause when the map window is hidden.
+
+Map mode changes are driven by the live Mumble Link map ID and official map metadata. WvW territory boundaries and objective ownership overlays appear only on WvW maps. PvE hearts, hero challenges, and exploration markers appear only where applicable. PvP uses only public tiles and metadata; if an arena has no supported public tile set, the view shows the map name and a clear `Map image unavailable` state instead of displaying an unrelated map.
 
 ## Components
 
@@ -185,6 +191,8 @@ Automated tests must cover:
 - maximum-health and health-percentage events producing correct maximum, current, lost, and percentage values;
 - absent health data producing `Unknown`;
 - map ID changes loading the correct zone;
+- PvE, PvP, and WvW map IDs selecting the correct current map and mode-specific marker layers;
+- unsupported PvP or instance map tiles producing `Map image unavailable` without substituting another map;
 - coordinate conversion and player-facing marker behavior;
 - compact, default, and expanded map sizes preserving readable controls and markers;
 - WvW objective boundaries and ownership colors matching supplied official data;
