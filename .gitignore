@@ -3,5 +3,6 @@ artifacts/
 bin/
 obj/
 TestResults/
+.superpowers/
 *.user
 *.pdb
