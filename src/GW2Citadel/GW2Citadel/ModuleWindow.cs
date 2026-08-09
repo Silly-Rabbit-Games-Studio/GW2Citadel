@@ -49,7 +49,7 @@ public sealed class ModuleWindow : Window
 		};
 		StackPanel child = new StackPanel
 		{
-			Children = 
+			Children =
 			{
 				(UIElement)element,
 				(UIElement)_body

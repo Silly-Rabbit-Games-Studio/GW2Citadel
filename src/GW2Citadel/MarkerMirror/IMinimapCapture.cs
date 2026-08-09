@@ -35,4 +35,6 @@ public interface IMinimapCapture : IDisposable
     Task<MinimapCaptureResult> CaptureAsync(
         MumbleState state,
         CancellationToken token);
+
+    void ReleaseTarget();
 }

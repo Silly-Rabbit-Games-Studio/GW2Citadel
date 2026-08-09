@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using GW2Citadel.Updates;
 using Xunit;
 
@@ -31,7 +32,11 @@ public sealed class UpdateCoordinatorTests
 
         runner.CompleteCurrent();
         await runner.WaitForCompletionAsync();
-        cadence.Signal();
+        for (int attempt = 0; attempt < 20 && runner.CallCount < 2; attempt++)
+        {
+            cadence.Signal();
+            await Task.Delay(10);
+        }
         await runner.WaitForCallsAsync(2);
 
         await coordinator.StopAsync();
@@ -47,10 +52,76 @@ public sealed class UpdateCoordinatorTests
         var installer = new RecordingInstaller(events);
         var lifetime = new UpdateApplicationLifetime(coordinator, installer);
 
-        lifetime.Start();
+        Assert.True(lifetime.Start());
         await lifetime.StopAndLaunchInstallerAsync();
 
         Assert.Equal(new[] { "start", "stop", "installer" }, events);
+    }
+
+    [Fact]
+    public async Task ApplicationLifetimeRecoversThenOwnsCrossProcessLeaseUntilInstallerLaunch()
+    {
+        var events = new List<string>();
+        var lifetime = new UpdateApplicationLifetime(
+            new RecordingCoordinator(events),
+            new RecordingInstaller(events),
+            new RecordingRecovery(events),
+            new RecordingAppInstallMutex(events));
+
+        Assert.True(lifetime.Start());
+        await lifetime.StopAndLaunchInstallerAsync();
+
+        Assert.Equal(
+            new[] { "recover", "acquire", "start", "stop", "release", "installer" },
+            events);
+    }
+
+    [Fact]
+    public void ApplicationLifetimeStopsBeforeLeaseAndCoordinatorWhenRecoveryNeedsCleanRelaunch()
+    {
+        var events = new List<string>();
+        var lifetime = new UpdateApplicationLifetime(
+            new RecordingCoordinator(events),
+            new RecordingInstaller(events),
+            new RecordingRecovery(events, canContinue: false),
+            new RecordingAppInstallMutex(events));
+
+        Assert.False(lifetime.Start());
+
+        Assert.Equal(new[] { "recover" }, events);
+    }
+
+    [Fact]
+    public async Task CancelledPowerShellCheckWaitsUntilKilledProcessHasExited()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "gw2citadel-update-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "trust"));
+        string pidPath = Path.Combine(root, "pid.txt");
+        string escapedPidPath = pidPath.Replace("'", "''", StringComparison.Ordinal);
+        await File.WriteAllTextAsync(
+            Path.Combine(root, "GW2Citadel-Self-Repair.ps1"),
+            $"param([switch]$RunProductionUpdateCheck,[string]$CurrentVersion,[string]$InstallRoot,[string]$PublicKeyPath) [IO.File]::WriteAllText('{escapedPidPath}', [string]$PID); Start-Sleep -Seconds 60");
+        await File.WriteAllTextAsync(
+            Path.Combine(root, "trust", "visible-marker-preview-signing-public.cer"),
+            "test");
+        try
+        {
+            var runner = new PowerShellUpdateCheckRunner(root, "0.2.0-preview.6");
+            using var stop = new CancellationTokenSource();
+            Task run = runner.RunCheckAsync(stop.Token);
+            while (!File.Exists(pidPath))
+                await Task.Delay(10).WaitAsync(TimeSpan.FromSeconds(5));
+            int processId = int.Parse(await File.ReadAllTextAsync(pidPath), System.Globalization.CultureInfo.InvariantCulture);
+
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+
+            Assert.Throws<ArgumentException>(() => Process.GetProcessById(processId));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     private sealed class ManualCadence : IUpdateCadence
@@ -72,14 +143,15 @@ public sealed class UpdateCoordinatorTests
         private readonly SemaphoreSlim _calls = new(0);
         private TaskCompletionSource _current = NewCompletion();
         private TaskCompletionSource _completed = NewCompletion();
+        private int _callCount;
 
-        public int CallCount { get; private set; }
+        public int CallCount => Volatile.Read(ref _callCount);
         public CancellationToken LastToken { get; private set; }
 
         public async Task RunCheckAsync(CancellationToken cancellationToken)
         {
             LastToken = cancellationToken;
-            CallCount++;
+            Interlocked.Increment(ref _callCount);
             _calls.Release();
             using var registration = cancellationToken.Register(() => _current.TrySetCanceled(cancellationToken));
             try { await _current.Task; }
@@ -91,8 +163,9 @@ public sealed class UpdateCoordinatorTests
 
         public async Task WaitForCallsAsync(int expected)
         {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             while (CallCount < expected)
-                await _calls.WaitAsync(TimeSpan.FromSeconds(3));
+                await _calls.WaitAsync(timeout.Token);
         }
 
         public async Task WaitForCompletionAsync()
@@ -119,5 +192,20 @@ public sealed class UpdateCoordinatorTests
     private sealed class RecordingInstaller(List<string> events) : IPendingInstallerLauncher
     {
         public void Launch() => events.Add("installer");
+    }
+
+    private sealed class RecordingRecovery(List<string> events, bool canContinue = true) : IUpdateStartupRecovery
+    {
+        public bool Recover()
+        {
+            events.Add("recover");
+            return canContinue;
+        }
+    }
+
+    private sealed class RecordingAppInstallMutex(List<string> events) : IAppInstallMutex
+    {
+        public void Acquire() => events.Add("acquire");
+        public void Release() => events.Add("release");
     }
 }

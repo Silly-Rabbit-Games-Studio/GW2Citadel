@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using GW2Citadel.Core;
 
 namespace GW2Citadel.Map;
 
@@ -14,4 +15,5 @@ public sealed record MinimapViewState(
     double FacingDegrees,
     int Zoom,
     string TyrianPhase,
-    IReadOnlyList<TilePlacement> Tiles);
+    IReadOnlyList<TilePlacement> Tiles,
+    MumbleLocationKey LocationKey = default);

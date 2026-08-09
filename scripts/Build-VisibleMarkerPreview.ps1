@@ -1,13 +1,23 @@
 [CmdletBinding()]
 param(
-    [string]$Version = '0.2.0-preview.5'
+    [string]$Version
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$projectPath = Join-Path $repoRoot 'src\GW2Citadel\GW2Citadel.csproj'
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    [xml]$project = Get-Content -LiteralPath $projectPath -Raw
+    $Version = [string]($project.Project.PropertyGroup.Version | Select-Object -First 1)
+}
+if ([string]::IsNullOrWhiteSpace($Version)) { throw 'The authoritative project version is missing.' }
+if ($Version -cnotmatch '^\d+\.\d+\.\d+(?:-preview\.\d+)?$') {
+    throw "Unsupported version token '$Version'. Expected MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-preview.NUMBER."
+}
 $artifactRoot = Join-Path $repoRoot 'artifacts'
 $previewRoot = Join-Path $artifactRoot 'preview'
-$publishRoot = Join-Path $artifactRoot (Join-Path 'publish' $Version)
+$publishParent = Join-Path $artifactRoot 'publish'
+$publishRoot = Join-Path $publishParent $Version
 $packageRoot = Join-Path $previewRoot "GW2Citadel-Visible-Marker-Mirror-v$Version"
 $zipName = "GW2Citadel-Visible-Marker-Mirror-v$Version-win-x64.zip"
 $zipPath = Join-Path $previewRoot $zipName
@@ -18,15 +28,68 @@ $publicKeyPath = Join-Path $repoRoot 'trust\visible-marker-preview-signing-publi
 $publicKeySha256 = '54A83EC0A3614FCCE02029AFE0CC58ECA85BD85392E70B92D31DA35143462638'
 $signingKeyName = 'GW2Citadel-VisibleMarker-Preview-P256'
 
-foreach ($path in @($publishRoot, $packageRoot)) {
-    $resolved = [IO.Path]::GetFullPath($path)
-    $expectedRoot = [IO.Path]::GetFullPath($artifactRoot).TrimEnd('\') + '\'
-    if (-not $resolved.StartsWith($expectedRoot, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Refusing to clean a path outside the artifact directory: $resolved"
+function Assert-PreviewCleanupPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$ExpectedParent,
+        [Parameter(Mandatory = $true)][string]$ExpectedLeaf
+    )
+
+    $resolved = [IO.Path]::GetFullPath($Path)
+    $expectedParentPath = [IO.Path]::GetFullPath($ExpectedParent).TrimEnd('\')
+    if ([IO.Path]::GetDirectoryName($resolved).TrimEnd('\') -ine $expectedParentPath -or
+        [IO.Path]::GetFileName($resolved) -cne $ExpectedLeaf) {
+        throw "Refusing to clean a path outside its exact artifact subroot: $resolved"
     }
+
+    $boundary = [IO.Path]::GetFullPath($repoRoot).TrimEnd('\')
+    $cursor = $resolved
+    while (-not [string]::IsNullOrWhiteSpace($cursor)) {
+        $normalizedCursor = [IO.Path]::GetFullPath($cursor).TrimEnd('\')
+        if ($normalizedCursor -ine $boundary -and
+            -not $normalizedCursor.StartsWith($boundary + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to clean a path whose filesystem ancestry escaped the repository: $resolved"
+        }
+        if (Test-Path -LiteralPath $normalizedCursor) {
+            $item = Get-Item -LiteralPath $normalizedCursor -Force
+            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Refusing recursive artifact cleanup through a reparse point: $normalizedCursor"
+            }
+        }
+        if ($normalizedCursor -ieq $boundary) { break }
+        $parent = Split-Path -Parent $normalizedCursor
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $normalizedCursor) {
+            throw "Refusing to clean a path with unverifiable filesystem ancestry: $resolved"
+        }
+        $cursor = $parent
+    }
+    return $resolved
+}
+
+function Assert-PreviewBinaryVersion {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepairScriptPath,
+        [Parameter(Mandatory = $true)][string]$AssemblyPath,
+        [Parameter(Mandatory = $true)][string]$ExpectedVersion
+    )
+
+    # The repair script has top-level parameters named ManifestPath,
+    # SignaturePath, and PublicKeyPath. Import it inside this function scope so
+    # those parameters cannot overwrite the package builder's path variables.
+    . $RepairScriptPath -LibraryMode
+    Assert-GW2CitadelBinaryInformationalVersion -AssemblyPath $AssemblyPath -ExpectedVersion $ExpectedVersion | Out-Null
+}
+
+$cleanupTargets = @(
+    [pscustomobject]@{ Path = $publishRoot; Parent = $publishParent; Leaf = $Version },
+    [pscustomobject]@{ Path = $packageRoot; Parent = $previewRoot; Leaf = "GW2Citadel-Visible-Marker-Mirror-v$Version" }
+)
+foreach ($target in $cleanupTargets) {
+    $resolved = Assert-PreviewCleanupPath -Path ([string]$target.Path) -ExpectedParent ([string]$target.Parent) -ExpectedLeaf ([string]$target.Leaf)
     if (Test-Path -LiteralPath $resolved) { Remove-Item -LiteralPath $resolved -Recurse -Force }
 }
-if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+$resolvedZipPath = Assert-PreviewCleanupPath -Path $zipPath -ExpectedParent $previewRoot -ExpectedLeaf $zipName
+if (Test-Path -LiteralPath $resolvedZipPath) { Remove-Item -LiteralPath $resolvedZipPath -Force }
 if (-not (Test-Path -LiteralPath $publicKeyPath -PathType Leaf) -or (Get-FileHash -LiteralPath $publicKeyPath -Algorithm SHA256).Hash -cne $publicKeySha256) {
     throw 'The pinned preview release public certificate is missing or changed.'
 }
@@ -35,8 +98,10 @@ if (-not [System.Security.Cryptography.CngKey]::Exists($signingKeyName, [System.
 }
 
 New-Item -ItemType Directory -Path $publishRoot, $packageRoot, $manifestDirectory -Force | Out-Null
-& dotnet publish (Join-Path $repoRoot 'src\GW2Citadel\GW2Citadel.csproj') -c Release -r win-x64 --self-contained false -o $publishRoot --nologo
+& dotnet publish $projectPath -c Release -r win-x64 --self-contained false -o $publishRoot --nologo "/p:Version=$Version" "/p:InformationalVersion=$Version"
 if ($LASTEXITCODE -ne 0) { throw "Release publish failed with exit code $LASTEXITCODE." }
+$repairScriptPath = Join-Path $repoRoot 'GW2Citadel-Self-Repair.ps1'
+Assert-PreviewBinaryVersion -RepairScriptPath $repairScriptPath -AssemblyPath (Join-Path $publishRoot 'GW2Citadel.dll') -ExpectedVersion $Version
 
 $publishFiles = @(
     'GW2Citadel.exe',
@@ -51,6 +116,7 @@ foreach ($name in $publishFiles) {
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Published file is missing: $name" }
     Copy-Item -LiteralPath $source -Destination (Join-Path $packageRoot $name)
 }
+Assert-PreviewBinaryVersion -RepairScriptPath $repairScriptPath -AssemblyPath (Join-Path $packageRoot 'GW2Citadel.dll') -ExpectedVersion $Version
 
 foreach ($name in @('GW2Citadel-Self-Repair.ps1', 'GW2Citadel-ExitCrash-Fixer.ps1', 'README.md', 'SECURITY.txt', 'LICENSE', 'THIRD_PARTY_NOTICES.md')) {
     Copy-Item -LiteralPath (Join-Path $repoRoot $name) -Destination (Join-Path $packageRoot $name)

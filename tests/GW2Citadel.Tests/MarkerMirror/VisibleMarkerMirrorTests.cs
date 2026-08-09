@@ -181,6 +181,90 @@ public sealed class VisibleMarkerMirrorTests
     }
 
     [Fact]
+    public async Task UpdateAsyncNeverPreservesCandidatesAcrossSameMapInstanceChange()
+    {
+        var capture = new FakeMinimapCapture();
+        var time = new ManualTimeProvider();
+        using var mirror = new VisibleMarkerMirror(capture, time);
+        MumbleState oldInstance = State(uiTick: 1, mapId: 15, shardId: 7, instanceId: 10);
+        for (uint tick = 1; tick <= 3; tick++)
+        {
+            await UpdateWithFrameAsync(
+                mirror,
+                capture,
+                time,
+                oldInstance with { UiTick = tick });
+        }
+
+        MumbleState newInstance = State(uiTick: 4, mapId: 15, shardId: 7, instanceId: 11);
+        MarkerMirrorSnapshot changed = await UpdateWithFrameAsync(
+            mirror,
+            capture,
+            time,
+            newInstance);
+
+        Assert.Equal(newInstance.LocationKey, changed.LocationKey);
+        Assert.Equal(MarkerMirrorStatus.Calibrating, changed.Status);
+        Assert.Empty(changed.Markers);
+    }
+
+    [Fact]
+    public async Task CompetitiveMapFailsClosedWithoutMatchingMapMetadata()
+    {
+        var capture = new FakeMinimapCapture();
+        var time = new ManualTimeProvider();
+        using var mirror = new VisibleMarkerMirror(capture, time);
+        MumbleState competitive = State(uiTick: 1, mapId: 15, mapType: 11);
+
+        MarkerMirrorSnapshot snapshot = await mirror.UpdateAsync(
+            competitive,
+            EnabledSettings,
+            CancellationToken.None);
+
+        Assert.Equal(MarkerMirrorStatus.Paused, snapshot.Status);
+        Assert.Empty(snapshot.Markers);
+        Assert.Equal(0, capture.CaptureCount);
+    }
+
+    [Fact]
+    public async Task CompetitiveMapUsesAvatarPositionConvertedByMatchingMetadata()
+    {
+        var capture = new FakeMinimapCapture();
+        var time = new ManualTimeProvider();
+        using var mirror = new VisibleMarkerMirror(capture, time);
+        MumbleState competitive = State(uiTick: 1, mapId: 15, mapType: 11) with
+        {
+            AvatarPosition = Vector3.Zero,
+            PlayerContinentX = 900_000,
+            PlayerContinentY = 900_000
+        };
+        var metadata = new MapMetadata(
+            15,
+            "Competitive fixture",
+            "Center",
+            1,
+            1,
+            new MapRectangle(new MapPoint(-1000, -1000), new MapPoint(1000, 1000)),
+            new MapRectangle(new MapPoint(10000, 20000), new MapPoint(12000, 22000)));
+
+        MarkerMirrorSnapshot snapshot = default!;
+        for (uint tick = 1; tick <= 4; tick++)
+        {
+            MumbleState current = competitive with { UiTick = tick };
+            capture.Enqueue(Frame(current));
+            snapshot = await mirror.UpdateAsync(
+                current,
+                EnabledSettings,
+                CancellationToken.None,
+                metadata);
+            time.Advance(EnabledSettings.CaptureInterval);
+        }
+
+        MirroredMarker marker = Assert.Single(snapshot.Markers);
+        Assert.Equal(new MapPoint(11020, 20990), marker.Position);
+    }
+
+    [Fact]
     public async Task UpdateAsyncDoesNotCaptureAgainBeforeConfiguredInterval()
     {
         var capture = new FakeMinimapCapture();
@@ -218,6 +302,51 @@ public sealed class VisibleMarkerMirrorTests
                 EnabledSettings,
                 cancellation.Token));
 
+        Assert.Equal(0, capture.CaptureCount);
+    }
+
+    [Fact]
+    public async Task InFlightCancellationDoesNotConsumeThrottleInterval()
+    {
+        var capture = new FakeMinimapCapture();
+        var time = new ManualTimeProvider();
+        using var mirror = new VisibleMarkerMirror(capture, time);
+        using var cancellation = new CancellationTokenSource();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        capture.Enqueue(async (_, token) =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return MinimapCaptureResult.Unavailable();
+        });
+
+        Task<MarkerMirrorSnapshot> cancelled = mirror.UpdateAsync(
+            State(uiTick: 1, mapId: 15),
+            EnabledSettings,
+            cancellation.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+
+        MumbleState retryState = State(uiTick: 2, mapId: 15);
+        capture.Enqueue(Frame(retryState));
+        await mirror.UpdateAsync(retryState, EnabledSettings, CancellationToken.None);
+
+        Assert.Equal(2, capture.CaptureCount);
+    }
+
+    [Fact]
+    public async Task DisconnectedMumbleReleasesTargetCaptureImmediately()
+    {
+        var capture = new FakeMinimapCapture();
+        using var mirror = new VisibleMarkerMirror(capture, new ManualTimeProvider());
+
+        await mirror.UpdateAsync(
+            State(uiTick: 1, mapId: 15) with { IsConnected = false },
+            EnabledSettings,
+            CancellationToken.None);
+
+        Assert.Equal(1, capture.ReleaseTargetCount);
         Assert.Equal(0, capture.CaptureCount);
     }
 
@@ -366,7 +495,12 @@ public sealed class VisibleMarkerMirrorTests
         }
     }
 
-    private static MumbleState State(uint uiTick, int mapId) =>
+    private static MumbleState State(
+        uint uiTick,
+        int mapId,
+        uint shardId = 7,
+        uint instanceId = 10,
+        uint mapType = 5) =>
         new(
             IsConnected: true,
             UiTick: uiTick,
@@ -380,28 +514,38 @@ public sealed class VisibleMarkerMirrorTests
             PlayerContinentX: 1000,
             PlayerContinentY: 1000,
             MapScale: 1,
-            ProcessId: 1234);
+            ProcessId: 1234,
+            MapType: mapType,
+            ShardId: shardId,
+            InstanceId: instanceId);
 
     private sealed class FakeMinimapCapture : IMinimapCapture
     {
-        private readonly Queue<MinimapCaptureResult> _results = new();
+        private readonly Queue<Func<MumbleState, CancellationToken, Task<MinimapCaptureResult>>> _results = new();
 
         public int CaptureCount { get; private set; }
+        public int ReleaseTargetCount { get; private set; }
         public bool IsDisposed { get; private set; }
 
         public void Enqueue(PixelFrame frame) =>
-            _results.Enqueue(MinimapCaptureResult.Captured(frame));
+            Enqueue(MinimapCaptureResult.Captured(frame));
 
-        public void Enqueue(MinimapCaptureResult result) => _results.Enqueue(result);
+        public void Enqueue(MinimapCaptureResult result) =>
+            _results.Enqueue((_, _) => Task.FromResult(result));
+
+        public void Enqueue(
+            Func<MumbleState, CancellationToken, Task<MinimapCaptureResult>> capture) =>
+            _results.Enqueue(capture);
 
         public Task<MinimapCaptureResult> CaptureAsync(
             MumbleState state,
             CancellationToken token)
         {
-            token.ThrowIfCancellationRequested();
             CaptureCount++;
-            return Task.FromResult(_results.Dequeue());
+            return _results.Dequeue()(state, token);
         }
+
+        public void ReleaseTarget() => ReleaseTargetCount++;
 
         public void Dispose() => IsDisposed = true;
     }

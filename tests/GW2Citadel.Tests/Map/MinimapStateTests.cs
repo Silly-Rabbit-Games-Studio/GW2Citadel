@@ -1,3 +1,4 @@
+using GW2Citadel.Core;
 using GW2Citadel.Map;
 using Xunit;
 
@@ -24,6 +25,62 @@ public sealed class MinimapStateTests
         var second = MinimapLayout.Build("Map", MapMode.Pve, new MapPoint(1034, 1024), 0, 99, new SizeD(420, 420), "Night");
         Assert.Equal(MinimapLayout.MaximumZoom, first.Zoom);
         Assert.NotEqual(first.Tiles[0].Left, second.Tiles[0].Left);
+    }
+
+    [Fact]
+    public void LayoutCarriesExactMumbleLocationKey()
+    {
+        var location = new MumbleLocationKey(1234, 38, 7001, 91);
+
+        MinimapViewState view = MinimapLayout.Build(
+            "Map",
+            MapMode.Pve,
+            new MapPoint(1024, 1024),
+            0,
+            7,
+            new SizeD(420, 420),
+            "Day",
+            locationKey: location);
+
+        Assert.Equal(location, view.LocationKey);
+    }
+
+    [Fact]
+    public void RenderGenerationRejectsSupersededAndCancelledWork()
+    {
+        var generations = new RenderGenerationGate();
+        long first = generations.Begin();
+        long second = generations.Begin();
+
+        Assert.False(generations.IsCurrent(first));
+        Assert.True(generations.IsCurrent(second));
+
+        generations.Cancel();
+        Assert.False(generations.IsCurrent(second));
+    }
+
+    [Fact]
+    public void RenderRequestGateCoalescesPositionTicksButSupersedesResizeAndLocationChanges()
+    {
+        var generations = new RenderGenerationGate();
+        var location = new MumbleLocationKey(12, 34, 56, 78);
+        var firstRequest = new RenderRequestKey(location, Zoom: 7, Width: 420, Height: 420);
+
+        Assert.True(generations.TryBegin(firstRequest, out long first));
+        Assert.False(generations.TryBegin(firstRequest, out _));
+
+        var resized = firstRequest with { Width = 500 };
+        Assert.True(generations.TryBegin(resized, out long second));
+        Assert.False(generations.IsCurrent(first));
+        Assert.True(generations.IsCurrent(second));
+
+        generations.Complete(second);
+        Assert.True(generations.TryBegin(resized, out long third));
+
+        var nextInstance = resized with { LocationKey = location with { InstanceId = 79 } };
+        Assert.True(generations.TryBegin(nextInstance, out long fourth));
+        Assert.False(generations.IsCurrent(third));
+        Assert.True(generations.IsCurrent(fourth));
     }
 
     [Theory]

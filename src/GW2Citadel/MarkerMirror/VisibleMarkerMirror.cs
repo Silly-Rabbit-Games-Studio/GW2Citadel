@@ -28,16 +28,26 @@ public sealed record MarkerMirrorSnapshot
         DateTimeOffset timestamp,
         int mapId,
         ImmutableArray<MirroredMarker> markers)
+        : this(status, timestamp, new MumbleLocationKey(0, mapId, 0, 0), markers)
+    {
+    }
+
+    public MarkerMirrorSnapshot(
+        MarkerMirrorStatus status,
+        DateTimeOffset timestamp,
+        MumbleLocationKey locationKey,
+        ImmutableArray<MirroredMarker> markers)
     {
         Status = status;
         Timestamp = timestamp;
-        MapId = mapId;
+        LocationKey = locationKey;
         Markers = markers.IsDefault ? ImmutableArray<MirroredMarker>.Empty : markers;
     }
 
     public MarkerMirrorStatus Status { get; }
     public DateTimeOffset Timestamp { get; }
-    public int MapId { get; }
+    public MumbleLocationKey LocationKey { get; }
+    public int MapId => LocationKey.MapId;
     public ImmutableArray<MirroredMarker> Markers { get; }
 }
 
@@ -56,7 +66,7 @@ public sealed class VisibleMarkerMirror : IDisposable
     private IReadOnlyList<RecognizedMarker> _previousCandidates = Array.Empty<RecognizedMarker>();
     private MarkerMirrorSnapshot _snapshot;
     private DateTimeOffset? _lastCaptureAt;
-    private int? _mapId;
+    private MumbleLocationKey? _locationKey;
     private bool _disposed;
 
     public VisibleMarkerMirror(
@@ -74,7 +84,8 @@ public sealed class VisibleMarkerMirror : IDisposable
     public async Task<MarkerMirrorSnapshot> UpdateAsync(
         MumbleState state,
         VisibleMarkerSettings settings,
-        CancellationToken token)
+        CancellationToken token,
+        MapMetadata? mapMetadata = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         token.ThrowIfCancellationRequested();
@@ -89,21 +100,31 @@ public sealed class VisibleMarkerMirror : IDisposable
             if (!settings.Enabled || !state.IsConnected)
             {
                 ResetTracking();
-                _mapId = state.MapId;
+                _capture.ReleaseTarget();
+                _locationKey = state.LocationKey;
                 _lastCaptureAt = null;
-                return SetEmptySnapshot(MarkerMirrorStatus.Paused, now, state.MapId);
+                return SetEmptySnapshot(MarkerMirrorStatus.Paused, now, state.LocationKey);
             }
 
-            bool mapChanged = _mapId != state.MapId;
-            if (mapChanged)
+            bool locationChanged = _locationKey != state.LocationKey;
+            if (locationChanged)
             {
                 ResetTracking();
-                _mapId = state.MapId;
+                _locationKey = state.LocationKey;
                 _lastCaptureAt = null;
-                _snapshot = EmptySnapshot(MarkerMirrorStatus.Calibrating, now, state.MapId);
+                _snapshot = EmptySnapshot(MarkerMirrorStatus.Calibrating, now, state.LocationKey);
             }
 
-            if (!mapChanged &&
+            MapPoint playerAnchor = MarkerAnchorResolver.Resolve(state, mapMetadata);
+            if (!playerAnchor.IsValid)
+            {
+                ResetTracking();
+                _capture.ReleaseTarget();
+                _lastCaptureAt = null;
+                return SetEmptySnapshot(MarkerMirrorStatus.Paused, now, state.LocationKey);
+            }
+
+            if (!locationChanged &&
                 _lastCaptureAt is { } lastCaptureAt &&
                 now >= lastCaptureAt &&
                 now - lastCaptureAt < settings.CaptureInterval)
@@ -111,9 +132,9 @@ public sealed class VisibleMarkerMirror : IDisposable
                 return _snapshot;
             }
 
-            _lastCaptureAt = now;
             MinimapCaptureResult capture = await _capture.CaptureAsync(state, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
+            _lastCaptureAt = now;
 
             if (capture.Status != MinimapCaptureStatus.Captured || capture.Frame is null)
             {
@@ -124,16 +145,16 @@ public sealed class VisibleMarkerMirror : IDisposable
                     MinimapCaptureStatus.InvalidGeometry => MarkerMirrorStatus.Calibrating,
                     _ => MarkerMirrorStatus.Unavailable
                 };
-                return SetEmptySnapshot(status, now, state.MapId);
+                return SetEmptySnapshot(status, now, state.LocationKey);
             }
 
             PixelFrame frame = capture.Frame;
             if (!frame.State.IsConnected ||
-                frame.State.MapId != state.MapId ||
+                frame.State.LocationKey != state.LocationKey ||
                 frame.State.UiTick != state.UiTick)
             {
                 ResetTracking();
-                return SetEmptySnapshot(MarkerMirrorStatus.Paused, now, state.MapId);
+                return SetEmptySnapshot(MarkerMirrorStatus.Paused, now, state.LocationKey);
             }
 
             PixelRect candidate = MinimapGeometry.Locate(frame.ClientRectangle, frame.State);
@@ -141,15 +162,15 @@ public sealed class VisibleMarkerMirror : IDisposable
             if (!calibration.IsValid)
             {
                 _previousCandidates = Array.Empty<RecognizedMarker>();
-                return SetEmptySnapshot(MarkerMirrorStatus.Calibrating, now, state.MapId);
+                return SetEmptySnapshot(MarkerMirrorStatus.Calibrating, now, state.LocationKey);
             }
 
             IReadOnlyList<RecognizedMarker> recognized = _recognizer.Recognize(frame, settings);
-            ImmutableArray<MirroredMarker> confirmed = ConfirmAndMap(recognized, frame);
+            ImmutableArray<MirroredMarker> confirmed = ConfirmAndMap(recognized, frame, playerAnchor);
             _snapshot = new MarkerMirrorSnapshot(
                 MarkerMirrorStatus.Ready,
                 now,
-                state.MapId,
+                state.LocationKey,
                 confirmed);
             return _snapshot;
         }
@@ -166,7 +187,8 @@ public sealed class VisibleMarkerMirror : IDisposable
         {
             ThrowIfDisposed();
             ResetTracking();
-            _mapId = null;
+            _capture.ReleaseTarget();
+            _locationKey = null;
             _lastCaptureAt = null;
             _snapshot = EmptySnapshot(
                 MarkerMirrorStatus.Paused,
@@ -202,7 +224,8 @@ public sealed class VisibleMarkerMirror : IDisposable
 
     private ImmutableArray<MirroredMarker> ConfirmAndMap(
         IReadOnlyList<RecognizedMarker> current,
-        PixelFrame frame)
+        PixelFrame frame,
+        MapPoint playerAnchor)
     {
         bool[] matchedPrevious = new bool[_previousCandidates.Count];
         var confirmed = ImmutableArray.CreateBuilder<MirroredMarker>();
@@ -220,7 +243,7 @@ public sealed class VisibleMarkerMirror : IDisposable
                 marker.Center.X - (frame.Width / 2d),
                 marker.Center.Y - (frame.Height / 2d));
             MapPoint position = _coordinateMapper.ToContinent(
-                new MapPoint(frame.State.PlayerContinentX, frame.State.PlayerContinentY),
+                playerAnchor,
                 offset,
                 frame.State.CompassRotation,
                 frame.State.MapScale);
@@ -285,9 +308,9 @@ public sealed class VisibleMarkerMirror : IDisposable
     private MarkerMirrorSnapshot SetEmptySnapshot(
         MarkerMirrorStatus status,
         DateTimeOffset timestamp,
-        int mapId)
+        MumbleLocationKey locationKey)
     {
-        _snapshot = EmptySnapshot(status, timestamp, mapId);
+        _snapshot = EmptySnapshot(status, timestamp, locationKey);
         return _snapshot;
     }
 
@@ -295,7 +318,13 @@ public sealed class VisibleMarkerMirror : IDisposable
         MarkerMirrorStatus status,
         DateTimeOffset timestamp,
         int mapId) =>
-        new(status, timestamp, mapId, ImmutableArray<MirroredMarker>.Empty);
+        EmptySnapshot(status, timestamp, new MumbleLocationKey(0, mapId, 0, 0));
+
+    private static MarkerMirrorSnapshot EmptySnapshot(
+        MarkerMirrorStatus status,
+        DateTimeOffset timestamp,
+        MumbleLocationKey locationKey) =>
+        new(status, timestamp, locationKey, ImmutableArray<MirroredMarker>.Empty);
 
     private void ThrowIfDisposed() =>
         ObjectDisposedException.ThrowIf(_disposed, this);

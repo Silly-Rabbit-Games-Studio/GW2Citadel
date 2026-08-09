@@ -23,7 +23,7 @@ The fixer verifies the patched DLL with SHA-256 and creates a timestamped backup
 
 ## Visible Marker Mirror preview
 
-`v0.2.0-preview.5` is a local Windows testing build, not a final release. Its optional **VISIBLE GW2 MARKERS** control mirrors only friendly marker icons that are visibly present inside the Guild Wars 2 minimap crop. Supported types are commander tags, party/squad dots, mentor tags, and squad map markers.
+`v0.2.0-preview.6` is a local Windows testing build, not a final release. Its optional **VISIBLE GW2 MARKERS** control mirrors only friendly marker icons that are visibly present inside the Guild Wars 2 minimap crop. Supported types are commander tags, party/squad dots, mentor tags, and squad map markers.
 
 - The feature is off until you opt in. **Show All Commander Tags** only affects public commander tags that Guild Wars 2 visibly rendered; turning it off removes them after the two-frame confirmation window.
 - The Balanced default samples the minimap at 5 FPS. Low and Smooth are optional capture-rate choices. North-up and rotating minimaps use approximate screen-to-map alignment, so icons are labeled **VISIBLE / APPROXIMATE** rather than presented as exact positions.

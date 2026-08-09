@@ -28,6 +28,17 @@ public interface IPendingInstallerLauncher
     void Launch();
 }
 
+public interface IUpdateStartupRecovery
+{
+    bool Recover();
+}
+
+public interface IAppInstallMutex
+{
+    void Acquire();
+    void Release();
+}
+
 public sealed class FixedUpdateCadence : IUpdateCadence
 {
     private readonly DateTimeOffset _startup;
@@ -161,18 +172,47 @@ public sealed class UpdateApplicationLifetime
 {
     private readonly IUpdateCoordinator _coordinator;
     private readonly IPendingInstallerLauncher _installer;
+    private readonly IUpdateStartupRecovery _recovery;
+    private readonly IAppInstallMutex _appInstallMutex;
 
     public UpdateApplicationLifetime(IUpdateCoordinator coordinator, IPendingInstallerLauncher installer)
+        : this(coordinator, installer, NoUpdateStartupRecovery.Instance, NoAppInstallMutex.Instance)
+    {
+    }
+
+    public UpdateApplicationLifetime(
+        IUpdateCoordinator coordinator,
+        IPendingInstallerLauncher installer,
+        IUpdateStartupRecovery recovery,
+        IAppInstallMutex appInstallMutex)
     {
         _coordinator = coordinator;
         _installer = installer;
+        _recovery = recovery;
+        _appInstallMutex = appInstallMutex;
     }
 
-    public void Start() => _coordinator.Start();
+    public bool Start()
+    {
+        if (!_recovery.Recover())
+            return false;
+        _appInstallMutex.Acquire();
+        try
+        {
+            _coordinator.Start();
+        }
+        catch
+        {
+            _appInstallMutex.Release();
+            throw;
+        }
+        return true;
+    }
 
     public async Task StopAndLaunchInstallerAsync()
     {
         await _coordinator.StopAsync().ConfigureAwait(false);
+        _appInstallMutex.Release();
         _installer.Launch();
     }
 
@@ -180,13 +220,94 @@ public sealed class UpdateApplicationLifetime
     {
         string version = Assembly.GetExecutingAssembly()
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-            ?? "0.2.0-preview.5";
+            ?? throw new InvalidOperationException("GW2Citadel has no authoritative informational version.");
         string baseDirectory = AppContext.BaseDirectory;
+        string updaterRoot = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "GW2Citadel",
+            "Updater");
         var runner = new PowerShellUpdateCheckRunner(baseDirectory, version);
         var cadence = new FixedUpdateCadence(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(20));
         return new UpdateApplicationLifetime(
             new UpdateCoordinator(runner, cadence),
-            new PowerShellPendingInstallerLauncher(baseDirectory, Environment.ProcessId, version));
+            new PowerShellPendingInstallerLauncher(baseDirectory, Environment.ProcessId, version),
+            new PowerShellUpdateStartupRecovery(baseDirectory, updaterRoot),
+            new FileAppInstallMutex(Path.Combine(updaterRoot, "app-install.lock")));
+    }
+}
+
+internal sealed class NoUpdateStartupRecovery : IUpdateStartupRecovery
+{
+    public static NoUpdateStartupRecovery Instance { get; } = new();
+    public bool Recover() => true;
+}
+
+internal sealed class NoAppInstallMutex : IAppInstallMutex
+{
+    public static NoAppInstallMutex Instance { get; } = new();
+    public void Acquire() { }
+    public void Release() { }
+}
+
+public sealed class FileAppInstallMutex : IAppInstallMutex
+{
+    private readonly string _path;
+    private FileStream? _lease;
+
+    public FileAppInstallMutex(string path) => _path = path;
+
+    public void Acquire()
+    {
+        if (_lease is not null)
+            return;
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)
+            ?? throw new InvalidOperationException("The app/install mutex has no parent directory."));
+        try
+        {
+            _lease = File.Open(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException error)
+        {
+            throw new InvalidOperationException(
+                "Another GW2Citadel application or installer owns the update window.",
+                error);
+        }
+    }
+
+    public void Release()
+    {
+        _lease?.Dispose();
+        _lease = null;
+    }
+}
+
+public sealed class PowerShellUpdateStartupRecovery : IUpdateStartupRecovery
+{
+    private readonly string _baseDirectory;
+    private readonly string _updaterRoot;
+
+    public PowerShellUpdateStartupRecovery(string baseDirectory, string updaterRoot)
+    {
+        _baseDirectory = baseDirectory;
+        _updaterRoot = updaterRoot;
+    }
+
+    public bool Recover()
+    {
+        string journal = Path.Combine(_updaterRoot, "backups", "active-transaction.json");
+        if (!File.Exists(journal))
+            return true;
+        string script = Path.Combine(_baseDirectory, "GW2Citadel-Self-Repair.ps1");
+        if (!File.Exists(script))
+            throw new InvalidOperationException("An incomplete update exists but its recovery helper is missing.");
+        string executable = Path.Combine(_baseDirectory, "GW2Citadel.exe");
+        using Process process = PowerShellUpdateCheckRunner.StartPowerShell(
+            script,
+            "-RecoverIncompleteUpdate",
+            "-InstallRoot", _baseDirectory,
+            "-WaitForProcessId", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "-RelaunchPath", executable);
+        return false;
     }
 }
 
@@ -214,18 +335,40 @@ public sealed class PowerShellUpdateCheckRunner : IUpdateCheckRunner
             "-CurrentVersion", _version,
             "-InstallRoot", _baseDirectory,
             "-PublicKeyPath", publicKey);
-        using CancellationTokenRegistration registration = cancellationToken.Register(() =>
+        try
         {
-            try
-            {
-                if (!process.HasExited)
-                    process.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException) { }
-        });
-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await TerminateAndWaitAsync(process, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            throw;
+        }
         if (process.ExitCode != 0)
             throw new InvalidOperationException($"Update check exited with code {process.ExitCode}.");
+    }
+
+    internal static async Task TerminateAndWaitAsync(Process process, TimeSpan timeout)
+    {
+        try
+        {
+            if (!process.HasExited)
+                process.Kill(entireProcessTree: true);
+        }
+        catch (InvalidOperationException)
+        {
+            return;
+        }
+
+        using var wait = new CancellationTokenSource(timeout);
+        try
+        {
+            await process.WaitForExitAsync(wait.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (wait.IsCancellationRequested)
+        {
+            throw new TimeoutException("The cancelled update helper did not exit within the cleanup window.");
+        }
     }
 
     internal static Process StartPowerShell(string script, params string[] arguments)

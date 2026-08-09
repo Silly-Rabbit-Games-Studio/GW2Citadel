@@ -201,6 +201,63 @@ public sealed class MarkerRecognizerTests
         Assert.Empty(markers);
     }
 
+    [Theory]
+    [InlineData("north-up-synthetic.ppm", MarkerKind.Commander)]
+    [InlineData("rotating-synthetic.ppm", MarkerKind.Mentor)]
+    public void RecognizeLoadsPrivacySafeFixtureFiles(string fixtureName, MarkerKind expected)
+    {
+        PixelFrame frame = LoadPpmFixture(fixtureName);
+
+        IReadOnlyList<RecognizedMarker> markers = new MarkerRecognizer().Recognize(
+            frame,
+            new VisibleMarkerSettings(Enabled: true));
+
+        Assert.Equal(expected, Assert.Single(markers).Kind);
+    }
+
+    [Theory]
+    [InlineData(128, 96, 3)]
+    [InlineData(256, 144, 4)]
+    [InlineData(384, 216, 5)]
+    public void RecognizeSyntheticCommanderAcrossResolutionAndUiScale(
+        int width,
+        int height,
+        int radius)
+    {
+        var pixels = new uint[checked(width * height)];
+        Array.Fill(pixels, Terrain);
+        DrawDiamond(pixels, width, height, width / 2, height / 2, radius, CommanderPink);
+        var frame = new PixelFrame(
+            width,
+            height,
+            pixels,
+            new PixelRect(0, 0, width, height),
+            new MumbleState(true, 1, 15, Vector3.Zero, Vector3.UnitZ));
+
+        IReadOnlyList<RecognizedMarker> markers = new MarkerRecognizer().Recognize(
+            frame,
+            new VisibleMarkerSettings(Enabled: true));
+
+        Assert.Equal(MarkerKind.Commander, Assert.Single(markers).Kind);
+    }
+
+    [Fact]
+    public void RecognizeFailsClosedForOverlappingDifferentMarkerShapes()
+    {
+        PixelFrame frame = Frame(
+            pixels =>
+            {
+                DrawDiamond(pixels, centerX: 20, centerY: 20, radius: 4, CommanderPink);
+                DrawSquare(pixels, centerX: 20, centerY: 20, radius: 3, SquadBlue);
+            });
+
+        IReadOnlyList<RecognizedMarker> markers = new MarkerRecognizer().Recognize(
+            frame,
+            new VisibleMarkerSettings(Enabled: true));
+
+        Assert.Empty(markers);
+    }
+
     private static void AssertMarker(RecognizedMarker marker, MarkerKind kind, ScreenPoint center)
     {
         Assert.Equal(kind, marker.Kind);
@@ -227,6 +284,72 @@ public sealed class MarkerRecognizerTests
                 MapId: 15,
                 AvatarPosition: Vector3.Zero,
                 AvatarFront: Vector3.UnitZ));
+    }
+
+    private static PixelFrame LoadPpmFixture(string fixtureName)
+    {
+        string path = Path.Combine(
+            AppContext.BaseDirectory,
+            "Fixtures",
+            "MarkerMirror",
+            fixtureName);
+        var tokens = new List<string>();
+        foreach (string line in File.ReadLines(path))
+        {
+            string content = line.Split('#', 2)[0];
+            tokens.AddRange(content.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        }
+
+        using IEnumerator<string> values = tokens.GetEnumerator();
+        string Next() => values.MoveNext()
+            ? values.Current
+            : throw new InvalidDataException($"Fixture {fixtureName} ended early.");
+        Assert.Equal("P3", Next());
+        int width = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture);
+        int height = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal("255", Next());
+        var pixels = new uint[checked(width * height)];
+        for (int index = 0; index < pixels.Length; index++)
+        {
+            uint red = uint.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture);
+            uint green = uint.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture);
+            uint blue = uint.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture);
+            pixels[index] = 0xff000000u | (red << 16) | (green << 8) | blue;
+        }
+
+        Assert.False(values.MoveNext());
+        return new PixelFrame(
+            width,
+            height,
+            pixels,
+            new PixelRect(0, 0, width, height),
+            new MumbleState(true, 1, 15, Vector3.Zero, Vector3.UnitZ));
+    }
+
+    private static void DrawDiamond(
+        uint[] pixels,
+        int width,
+        int height,
+        int centerX,
+        int centerY,
+        int radius,
+        uint color)
+    {
+        for (int y = -radius; y <= radius; y++)
+        {
+            for (int x = -radius; x <= radius; x++)
+            {
+                if (Math.Abs(x) + Math.Abs(y) <= radius)
+                {
+                    int pixelX = centerX + x;
+                    int pixelY = centerY + y;
+                    if ((uint)pixelX < width && (uint)pixelY < height)
+                    {
+                        pixels[(pixelY * width) + pixelX] = color;
+                    }
+                }
+            }
+        }
     }
 
     private static void DrawDiamond(uint[] pixels, int centerX, int centerY, int radius, uint color)

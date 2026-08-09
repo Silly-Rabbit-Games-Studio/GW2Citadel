@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text;
@@ -66,6 +67,41 @@ public sealed class ArcBridgeClientLifecycleTests
         Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3));
     }
 
+    [Theory]
+    [InlineData(true, "closing")]
+    [InlineData(false, "Closing")]
+    public async Task ProtocolClosingIsCaseInsensitiveTerminalAndDisconnectsOnce(
+        bool legacyV1,
+        string closingType)
+    {
+        string pipeName = $"arcdps-bridge-{Guid.NewGuid():N}";
+        var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transitions = new ConcurrentQueue<bool>();
+        using var client = new ArcBridgeClient(pipeName);
+        client.ConnectionChanged += (isConnected, _) =>
+        {
+            transitions.Enqueue(isConnected);
+            if (isConnected)
+            {
+                connected.TrySetResult();
+            }
+            else if (connected.Task.IsCompleted)
+            {
+                disconnected.TrySetResult();
+            }
+        };
+        Task server = RunProtocolServerAsync(pipeName, legacyV1, closingType);
+
+        client.Start();
+        await connected.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await server.WaitAsync(TimeSpan.FromSeconds(3));
+        await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await client.Completion.WaitAsync(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(new[] { true, false }, transitions.ToArray());
+    }
+
     private static async Task RunRejectedServerAsync()
     {
         using var server = CreateServer();
@@ -85,8 +121,34 @@ public sealed class ArcBridgeClientLifecycleTests
         await WriteMessageAsync(server, "{\"type\":\"Closing\"}");
     }
 
-    private static NamedPipeServerStream CreateServer() =>
-        new("arcdps-bridge", PipeDirection.InOut, 1, PipeTransmissionMode.Message, PipeOptions.Asynchronous);
+    private static async Task RunProtocolServerAsync(
+        string pipeName,
+        bool legacyV1,
+        string closingType)
+    {
+        using var server = CreateServer(pipeName);
+        await server.WaitForConnectionAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await WriteMessageAsync(
+            server,
+            legacyV1 ? "{\"type\":\"info\",\"info\":{}}" : "{\"data\":{\"success\":true}}");
+        string subscription = await ReadMessageAsync(server);
+        if (legacyV1)
+        {
+            Assert.Equal("{\"subscribe\":7}", subscription);
+        }
+        else
+        {
+            Assert.Contains("\"Closing\"", subscription, StringComparison.Ordinal);
+        }
+
+        await WriteMessageAsync(
+            server,
+            legacyV1 ? "{\"status\":{\"success\":true}}" : "{\"data\":{\"success\":true}}");
+        await WriteMessageAsync(server, $"{{\"type\":\"{closingType}\"}}");
+    }
+
+    private static NamedPipeServerStream CreateServer(string pipeName = "arcdps-bridge") =>
+        new(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Message, PipeOptions.Asynchronous);
 
     private static async Task WriteMessageAsync(PipeStream pipe, string message)
     {

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using GW2Citadel.Core;
 using GW2Citadel.Map;
 using GW2Citadel.MarkerMirror;
 using Xunit;
@@ -121,6 +122,48 @@ public sealed class MarkerPresentationTests
 
         Assert.Empty(presentation.Markers);
         Assert.Equal("PAUSED", presentation.StatusText);
+    }
+
+    [Fact]
+    public void ReadySnapshotFromPriorLocationIsRejected()
+    {
+        var prior = new MumbleLocationKey(100, 15, 7, 10);
+        var current = new MumbleLocationKey(100, 15, 7, 11);
+        var snapshot = new MarkerMirrorSnapshot(
+            MarkerMirrorStatus.Ready,
+            Now,
+            prior,
+            ImmutableArray.Create(
+                new MirroredMarker(MarkerKind.Commander, new MapPoint(100, 100), 0.9)));
+
+        VisibleMarkerPresentation presentation = VisibleMarkerPresentationPolicy.Create(
+            snapshot,
+            new VisibleMarkerSettings(Enabled: true),
+            Now,
+            current);
+
+        Assert.Empty(presentation.Markers);
+        Assert.Equal("PAUSED", presentation.StatusText);
+        Assert.Equal(current, presentation.LocationKey);
+    }
+
+    [Fact]
+    public void PresentationGenerationRejectsQueuedResultAfterNewerLocationOrStop()
+    {
+        var gate = new MarkerPresentationGate();
+        var firstLocation = new MumbleLocationKey(100, 15, 7, 10);
+        var secondLocation = firstLocation with { InstanceId = 11 };
+
+        long first = gate.Begin(firstLocation);
+        long second = gate.Begin(secondLocation);
+
+        Assert.False(gate.IsCurrent(first, firstLocation));
+        Assert.False(gate.IsCurrent(second, firstLocation));
+        Assert.True(gate.IsCurrent(second, secondLocation));
+
+        gate.Invalidate();
+
+        Assert.False(gate.IsCurrent(second, secondLocation));
     }
 
     [Fact]

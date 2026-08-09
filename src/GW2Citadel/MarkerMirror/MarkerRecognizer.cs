@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using GW2Citadel.Map;
 
@@ -28,46 +29,60 @@ public sealed class MarkerRecognizer
         }
 
         int pixelCount = checked(frame.Width * frame.Height);
-        var candidates = new bool[pixelCount];
-        var colorScores = new double[pixelCount];
-        ReadOnlySpan<uint> pixels = frame.Pixels.Span;
-        for (int index = 0; index < pixels.Length; index++)
+        bool[] candidates = ArrayPool<bool>.Shared.Rent(pixelCount);
+        double[] colorScores = ArrayPool<double>.Shared.Rent(pixelCount);
+        bool[] visited = ArrayPool<bool>.Shared.Rent(pixelCount);
+        int[] queue = ArrayPool<int>.Shared.Rent(pixelCount);
+        try
         {
-            HsvColor color = ToHsv(pixels[index]);
-            if (IsFriendlyMarkerColor(color))
-            {
-                candidates[index] = true;
-                colorScores[index] = ColorScore(color);
-            }
-        }
+            Array.Clear(candidates, 0, pixelCount);
+            Array.Clear(colorScores, 0, pixelCount);
+            Array.Clear(visited, 0, pixelCount);
 
-        var markers = new List<RecognizedMarker>();
-        var visited = new bool[pixelCount];
-        var queue = new int[pixelCount];
-        for (int index = 0; index < pixelCount; index++)
+            ReadOnlySpan<uint> pixels = frame.Pixels.Span;
+            for (int index = 0; index < pixels.Length; index++)
+            {
+                HsvColor color = ToHsv(pixels[index]);
+                if (IsFriendlyMarkerColor(color))
+                {
+                    candidates[index] = true;
+                    colorScores[index] = ColorScore(color);
+                }
+            }
+
+            var markers = new List<RecognizedMarker>();
+            for (int index = 0; index < pixelCount; index++)
+            {
+                if (!candidates[index] || visited[index])
+                {
+                    continue;
+                }
+
+                MarkerComponent component = MeasureComponent(
+                    frame.Width,
+                    frame.Height,
+                    index,
+                    candidates,
+                    colorScores,
+                    visited,
+                    queue);
+
+                RecognizedMarker? marker = Classify(component, frame.Width, frame.Height, settings);
+                if (marker is { Confidence: >= MinimumConfidence } recognized)
+                {
+                    markers.Add(recognized);
+                }
+            }
+
+            return markers;
+        }
+        finally
         {
-            if (!candidates[index] || visited[index])
-            {
-                continue;
-            }
-
-            MarkerComponent component = MeasureComponent(
-                frame.Width,
-                frame.Height,
-                index,
-                candidates,
-                colorScores,
-                visited,
-                queue);
-
-            RecognizedMarker? marker = Classify(component, frame.Width, frame.Height, settings);
-            if (marker is { Confidence: >= MinimumConfidence } recognized)
-            {
-                markers.Add(recognized);
-            }
+            ArrayPool<bool>.Shared.Return(candidates, clearArray: true);
+            ArrayPool<double>.Shared.Return(colorScores, clearArray: true);
+            ArrayPool<bool>.Shared.Return(visited, clearArray: true);
+            ArrayPool<int>.Shared.Return(queue, clearArray: true);
         }
-
-        return markers;
     }
 
     private static RecognizedMarker? Classify(

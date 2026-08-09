@@ -15,7 +15,11 @@ public class App : Application
 	{
 		base.OnStartup(e);
 		_updates = UpdateApplicationLifetime.CreateDefault();
-		_updates.Start();
+		if (!_updates.Start())
+		{
+			_updates = null;
+			Shutdown();
+		}
 	}
 
 	protected override void OnExit(ExitEventArgs e)

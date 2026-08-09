@@ -16,4 +16,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\GW2Citadel\GW2Citadel.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Update="Fixtures\MarkerMirror\*.ppm" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

@@ -100,7 +100,7 @@ public class OverlayWindow : Window, IComponentConnector
 			while (!_shutdown.IsCancellationRequested)
 			{
 				bool flag = GameDetector.IsRunning();
-				MumbleState state = _mumble.TryRead();
+				MumbleState state = _mumble.TryRead().RequireRunningGame(flag);
 				Brush brush = (state.IsConnected ? ConnectedBrush : (flag ? GameOnlyBrush : DisconnectedBrush));
 				string text = (state.IsConnected ? "Guild Wars 2 and Mumble Link connected" : (flag ? "Guild Wars 2 detected; Mumble Link unavailable" : "Guild Wars 2 not detected"));
 				if (brush != previousBrush)
@@ -203,7 +203,7 @@ public class OverlayWindow : Window, IComponentConnector
 		{
 			PlacementTarget = (sender as UIElement),
 			Placement = PlacementMode.Bottom,
-			Items = 
+			Items =
 			{
 				(object)MakeStatisticsItem("COMBAT / DPS", StatisticsTab.Combat),
 				(object)MakeStatisticsItem("HEALING", StatisticsTab.Healing),

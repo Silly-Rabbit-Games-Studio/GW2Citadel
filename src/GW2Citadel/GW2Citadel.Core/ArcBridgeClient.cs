@@ -11,15 +11,25 @@ namespace GW2Citadel.Core;
 
 public sealed class ArcBridgeClient : IDisposable
 {
-	private const string PipeName = "arcdps-bridge";
+	private const string DefaultPipeName = "arcdps-bridge";
 
 	private readonly CancellationTokenSource _stop = new CancellationTokenSource();
+	private readonly string _pipeName;
 
 	private Task? _worker;
+	private bool? _publishedConnectionState;
+
+	public ArcBridgeClient(string pipeName = DefaultPipeName)
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace(pipeName);
+		_pipeName = pipeName;
+	}
 
 	public event Action<bool, string>? ConnectionChanged;
 
 	public event Action<JsonElement>? EventReceived;
+
+	public Task Completion => _worker ?? Task.CompletedTask;
 
 	public void Start()
 	{
@@ -35,7 +45,7 @@ public sealed class ArcBridgeClient : IDisposable
 		{
 			try
 			{
-				using NamedPipeClientStream pipe = new NamedPipeClientStream(".", "arcdps-bridge", PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Impersonation);
+				using NamedPipeClientStream pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Impersonation);
 				await pipe.ConnectAsync(1500, token);
 				pipe.ReadMode = PipeTransmissionMode.Message;
 				using JsonDocument connectionJson = JsonDocument.Parse(await ReadMessageAsync(pipe, token));
@@ -61,7 +71,7 @@ public sealed class ArcBridgeClient : IDisposable
 				{
 					throw new IOException("Bridge rejected the event subscription.");
 				}
-				this.ConnectionChanged?.Invoke(arg1: true, "arcDPS bridge connected");
+				PublishConnection(connected: true, "arcDPS bridge connected");
 				while (pipe.IsConnected && !token.IsCancellationRequested)
 				{
 					string text = await ReadMessageAsync(pipe, token);
@@ -77,9 +87,11 @@ public sealed class ArcBridgeClient : IDisposable
 						action(value2.Clone());
 					}
 					value2 = jsonDocument.RootElement;
-					if (value2.TryGetProperty("type", out var value9) && value9.GetString() == "Closing")
+					if (value2.TryGetProperty("type", out var value9) &&
+						string.Equals(value9.GetString(), "Closing", StringComparison.OrdinalIgnoreCase))
 					{
-						break;
+						PublishConnection(connected: false, "arcDPS bridge disconnected");
+						return;
 					}
 				}
 			}
@@ -89,7 +101,7 @@ public sealed class ArcBridgeClient : IDisposable
 			}
 			catch (Exception) when (!token.IsCancellationRequested)
 			{
-				this.ConnectionChanged?.Invoke(arg1: false, "Waiting for arcdps_bridge.dll");
+				PublishConnection(connected: false, "Waiting for arcdps_bridge.dll");
 				try
 				{
 					await Task.Delay(5000, token);
@@ -100,6 +112,17 @@ public sealed class ArcBridgeClient : IDisposable
 				}
 			}
 		}
+	}
+
+	private void PublishConnection(bool connected, string message)
+	{
+		if (_publishedConnectionState == connected)
+		{
+			return;
+		}
+
+		_publishedConnectionState = connected;
+		ConnectionChanged?.Invoke(connected, message);
 	}
 
 	private static async Task<string> ReadMessageAsync(NamedPipeClientStream pipe, CancellationToken token)

@@ -1,15 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <AssemblyName>GW2Citadel</AssemblyName>
-    <GenerateAssemblyInfo>False</GenerateAssemblyInfo>
+    <GenerateAssemblyInfo>True</GenerateAssemblyInfo>
     <OutputType>WinExe</OutputType>
     <UseWPF>True</UseWPF>
     <TargetFramework>net9.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
-	<Version>0.2.0-preview.5</Version>
+	<Version>0.2.0-preview.6</Version>
 	<AssemblyVersion>0.2.0.0</AssemblyVersion>
 	<FileVersion>0.2.0.0</FileVersion>
-	<InformationalVersion>0.2.0-preview.5</InformationalVersion>
+	<InformationalVersion>$(Version)</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>False</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
   <PropertyGroup>
     <LangVersion>12.0</LangVersion>

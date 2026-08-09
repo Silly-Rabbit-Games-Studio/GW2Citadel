@@ -17,6 +17,7 @@ public sealed class WindowsMinimapCapture : IMinimapCapture
     private nint _bits;
     private int _width;
     private int _height;
+    private uint _targetProcessId;
     private bool _disposed;
 
     public async Task<MinimapCaptureResult> CaptureAsync(
@@ -61,6 +62,22 @@ public sealed class WindowsMinimapCapture : IMinimapCapture
         }
     }
 
+    public void ReleaseTarget()
+    {
+        _captureGate.Wait();
+        try
+        {
+            if (!_disposed)
+            {
+                ReleaseCaptureResources();
+            }
+        }
+        finally
+        {
+            _captureGate.Release();
+        }
+    }
+
     private unsafe MinimapCaptureResult Capture(
         MumbleState state,
         CancellationToken token)
@@ -68,8 +85,16 @@ public sealed class WindowsMinimapCapture : IMinimapCapture
         token.ThrowIfCancellationRequested();
         if (!state.IsConnected || state.ProcessId == 0)
         {
+            ReleaseCaptureResources();
             return MinimapCaptureResult.Unavailable();
         }
+
+        if (_targetProcessId != 0 && _targetProcessId != state.ProcessId)
+        {
+            ReleaseCaptureResources();
+        }
+
+        _targetProcessId = state.ProcessId;
 
         nint window = NativeMethods.GetForegroundWindow();
         if (window == nint.Zero ||
@@ -258,6 +283,7 @@ public sealed class WindowsMinimapCapture : IMinimapCapture
         _bits = nint.Zero;
         _width = 0;
         _height = 0;
+        _targetProcessId = 0;
     }
 
     private void ThrowIfDisposed() =>

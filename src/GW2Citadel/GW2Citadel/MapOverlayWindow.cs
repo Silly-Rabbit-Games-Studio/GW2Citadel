@@ -39,11 +39,12 @@ public sealed class MapOverlayWindow : Window
     private readonly VisibleMarkerMirror _visibleMarkerMirror = new(new WindowsMinimapCapture());
     private readonly CancellationTokenSource _visibleMarkerCancellation = new();
     private readonly Task _visibleMarkerTask;
+    private readonly RenderGenerationGate _renderGenerations = new();
+    private readonly MarkerPresentationGate _markerPresentations = new();
     private CancellationTokenSource? _renderCancellation;
     private MapMetadata? _metadata;
     private int _mapId;
     private int _zoom = 7;
-    private bool _rendering;
     private MapPoint _lastRenderedPoint = MapPoint.Invalid;
     private int _lastRenderedZoom = -1;
     private MapControlSettings _controls;
@@ -170,7 +171,21 @@ public sealed class MapOverlayWindow : Window
         SizeChanged += (_, _) =>
         {
             PositionOverlays();
-            RenderVisibleMarkers();
+            _lastRenderedZoom = -1;
+            MumbleState state;
+            lock (_markerStateGate)
+            {
+                state = _latestMarkerState;
+            }
+
+            if (state.IsConnected)
+            {
+                StartRender(state);
+            }
+            else
+            {
+                RenderVisibleMarkers();
+            }
         };
         MouseWheel += (_, e) => { _zoom = Math.Clamp(_zoom + (e.Delta > 0 ? 1 : -1), 0, 7); };
         MouseLeftButtonDown += (_, e) =>
@@ -184,6 +199,7 @@ public sealed class MapOverlayWindow : Window
             if (!IsVisible)
             {
                 CancelRender();
+                _markerPresentations.Invalidate();
                 ClearVisibleMarkers("PAUSED");
             }
         };
@@ -201,13 +217,27 @@ public sealed class MapOverlayWindow : Window
 
     public void UpdatePosition(MumbleState state, bool gameRunning)
     {
+        state = state.RequireRunningGame(gameRunning);
+        bool locationChanged;
         lock (_markerStateGate)
         {
+            locationChanged = _latestMarkerState.LocationKey != state.LocationKey;
             _latestMarkerState = state;
+            if (locationChanged || !state.IsConnected)
+            {
+                _markerPresentations.Invalidate();
+            }
         }
 
         if (!IsVisible) return;
         _ = RefreshInformationAsync();
+        if (locationChanged)
+        {
+            CancelRender();
+            _lastMarkerView = null;
+            _lastRenderedZoom = -1;
+            ClearVisibleMarkers(state.IsConnected ? "CALIBRATING" : "PAUSED");
+        }
         if (!state.IsConnected)
         {
             CancelRender();
@@ -234,31 +264,61 @@ public sealed class MapOverlayWindow : Window
                     _visibleMarkerCanvas.RenderTransform = movement;
                 }
                 _status.Text = StatusText(_metadata.Name, current, TyrianClock.GetPhase(DateTimeOffset.UtcNow));
-                if (!MinimapRefreshPolicy.ShouldReloadTiles(_lastRenderedPoint, current, _lastRenderedZoom, _zoom)) return;
+                if (!locationChanged && !MinimapRefreshPolicy.ShouldReloadTiles(_lastRenderedPoint, current, _lastRenderedZoom, _zoom)) return;
             }
         }
-        if (_rendering) return;
-        _renderCancellation = new CancellationTokenSource();
-        _rendering = true;
-        _ = RenderAsync(state, _renderCancellation.Token);
+        StartRender(state);
     }
 
-    private async Task RenderAsync(MumbleState state, CancellationToken token)
+    private void StartRender(MumbleState state)
+    {
+        var request = new RenderRequestKey(
+            state.LocationKey,
+            _zoom,
+            Math.Max(1, _mapLayer.ActualWidth),
+            Math.Max(1, _mapLayer.ActualHeight));
+        if (!_renderGenerations.TryBegin(request, out long generation))
+        {
+            return;
+        }
+
+        _renderCancellation?.Cancel();
+        _renderCancellation?.Dispose();
+        _renderCancellation = new CancellationTokenSource();
+        _ = RenderAsync(state, generation, _renderCancellation.Token);
+    }
+
+    private async Task RenderAsync(
+        MumbleState state,
+        long generation,
+        CancellationToken token)
     {
         try
         {
-            if (_metadata is null || _mapId != state.MapId)
+            MapMetadata? metadata = _metadata is { Id: var id } && id == state.MapId
+                ? _metadata
+                : await _metadataClient.GetMapAsync(state.MapId, token);
+            if (!_renderGenerations.IsCurrent(generation))
             {
-                _mapId = state.MapId;
-                _metadata = await _metadataClient.GetMapAsync(state.MapId, token);
+                return;
             }
-            if (_metadata is null) { _status.Text = $"Map {state.MapId} - map image unavailable"; return; }
-            MapPoint point = MapCoordinateConverter.ToContinent(state.AvatarPosition, _metadata);
-            if (!point.IsValid) { _status.Text = $"{_metadata.Name} - position unavailable"; return; }
+            if (metadata is null) { _status.Text = $"Map {state.MapId} - map image unavailable"; return; }
+            MapPoint point = MapCoordinateConverter.ToContinent(state.AvatarPosition, metadata);
+            if (!point.IsValid) { _status.Text = $"{metadata.Name} - position unavailable"; return; }
             double facing = MapCoordinateConverter.FacingDegrees(state.AvatarFront);
             double viewWidth = Math.Max(1, _mapLayer.ActualWidth);
             double viewHeight = Math.Max(1, _mapLayer.ActualHeight);
-            MinimapViewState view = MinimapLayout.Build(_metadata.Name, MapModeClassifier.Classify(_metadata), point, facing, _zoom, new SizeD(viewWidth, viewHeight), TyrianClock.GetPhase(DateTimeOffset.UtcNow), _metadata.ContinentId, _metadata.DefaultFloor);
+            MinimapViewState view = MinimapLayout.Build(
+                metadata.Name,
+                MapModeClassifier.Classify(metadata),
+                point,
+                facing,
+                _zoom,
+                new SizeD(viewWidth, viewHeight),
+                TyrianClock.GetPhase(DateTimeOffset.UtcNow),
+                metadata.ContinentId,
+                metadata.DefaultFloor,
+                state.LocationKey);
             var images = new System.Collections.Generic.List<(TilePlacement Placement, string Path)>();
             foreach (TilePlacement tile in view.Tiles)
             {
@@ -266,6 +326,13 @@ public sealed class MapOverlayWindow : Window
                 if (path is not null) images.Add((tile, path));
             }
             token.ThrowIfCancellationRequested();
+            if (!_renderGenerations.IsCurrent(generation))
+            {
+                return;
+            }
+
+            _metadata = metadata;
+            _mapId = state.MapId;
             _mapCanvas.Children.Clear();
             _mapCanvas.RenderTransform = Transform.Identity;
             _visibleMarkerCanvas.RenderTransform = Transform.Identity;
@@ -290,9 +357,18 @@ public sealed class MapOverlayWindow : Window
             _status.Text = StatusText(view.MapName, view.PlayerContinent, view.TyrianPhase);
         }
         catch (OperationCanceledException) { }
-        catch (HttpRequestException) { _status.Text = "Map image unavailable - cached tiles will still work"; }
-        catch (IOException) { _status.Text = "Map cache unavailable"; }
-        finally { _rendering = false; }
+        catch (HttpRequestException) when (_renderGenerations.IsCurrent(generation))
+        {
+            _status.Text = "Map image unavailable - cached tiles will still work";
+        }
+        catch (IOException) when (_renderGenerations.IsCurrent(generation))
+        {
+            _status.Text = "Map cache unavailable";
+        }
+        finally
+        {
+            _renderGenerations.Complete(generation);
+        }
     }
 
     private void PositionOverlays()
@@ -307,10 +383,10 @@ public sealed class MapOverlayWindow : Window
 
     private void CancelRender()
     {
+        _renderGenerations.Cancel();
         _renderCancellation?.Cancel();
         _renderCancellation?.Dispose();
         _renderCancellation = null;
-        _rendering = false;
     }
 
     public void OpenControls()
@@ -347,6 +423,7 @@ public sealed class MapOverlayWindow : Window
             return;
         }
 
+        _markerPresentations.Invalidate();
         _visibleMarkerStopped = true;
         Task diagnosticTask = _diagnosticSession.StopAsync();
         _visibleMarkerCancellation.Cancel();
@@ -377,6 +454,7 @@ public sealed class MapOverlayWindow : Window
         CancellationToken token = _visibleMarkerCancellation.Token;
         while (!token.IsCancellationRequested)
         {
+            MumbleLocationKey failedLocation = default;
             try
             {
                 MumbleState state;
@@ -384,6 +462,7 @@ public sealed class MapOverlayWindow : Window
                 {
                     state = _latestMarkerState;
                 }
+                failedLocation = state.LocationKey;
 
                 VisibleMarkerSettings settings = Volatile.Read(ref _visibleMarkerSettings);
                 VisibleMarkerSettings effectiveSettings = _markerWindowVisible
@@ -392,24 +471,28 @@ public sealed class MapOverlayWindow : Window
                 MarkerMirrorSnapshot snapshot = await _visibleMarkerMirror.UpdateAsync(
                     state,
                     effectiveSettings,
-                    token).ConfigureAwait(false);
+                    token,
+                    _metadata is { Id: var id } && id == state.MapId ? _metadata : null).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
-                _ = Dispatcher.BeginInvoke(
-                    DispatcherPriority.Background,
-                    new Action(() =>
-                    {
-                        if (!_visibleMarkerStopped)
+                if (TryBeginMarkerPresentation(snapshot.LocationKey, out long presentationGeneration))
+                {
+                    _ = Dispatcher.BeginInvoke(
+                        DispatcherPriority.Background,
+                        new Action(() =>
                         {
-                            VisibleMarkerSettings currentSettings =
-                                Volatile.Read(ref _visibleMarkerSettings);
-                            if (!_markerWindowVisible)
+                            if (IsCurrentMarkerPresentation(presentationGeneration, snapshot.LocationKey))
                             {
-                                currentSettings = currentSettings with { Enabled = false };
-                            }
+                                VisibleMarkerSettings currentSettings =
+                                    Volatile.Read(ref _visibleMarkerSettings);
+                                if (!_markerWindowVisible)
+                                {
+                                    currentSettings = currentSettings with { Enabled = false };
+                                }
 
-                            PresentVisibleMarkerSnapshot(snapshot, currentSettings);
-                        }
-                    }));
+                                PresentVisibleMarkerSnapshot(snapshot, currentSettings);
+                            }
+                        }));
+                }
                 await Task.Delay(MinimapRefreshPolicy.PositionInterval, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -420,12 +503,51 @@ public sealed class MapOverlayWindow : Window
             {
                 if (!token.IsCancellationRequested)
                 {
-                    _ = Dispatcher.BeginInvoke(
-                        DispatcherPriority.Background,
-                        new Action(() => ClearVisibleMarkers("UNAVAILABLE")));
+                    if (TryBeginMarkerPresentation(failedLocation, out long presentationGeneration))
+                    {
+                        _ = Dispatcher.BeginInvoke(
+                            DispatcherPriority.Background,
+                            new Action(() =>
+                            {
+                                if (IsCurrentMarkerPresentation(presentationGeneration, failedLocation))
+                                {
+                                    ClearVisibleMarkers("UNAVAILABLE");
+                                }
+                            }));
+                    }
                     await Task.Delay(TimeSpan.FromMilliseconds(500), token).ConfigureAwait(false);
                 }
             }
+        }
+    }
+
+    private bool IsCurrentMarkerPresentation(long generation, MumbleLocationKey location)
+    {
+        if (_visibleMarkerStopped)
+        {
+            return false;
+        }
+
+        MumbleLocationKey activeLocation;
+        lock (_markerStateGate)
+        {
+            activeLocation = _latestMarkerState.LocationKey;
+            return activeLocation == location && _markerPresentations.IsCurrent(generation, activeLocation);
+        }
+    }
+
+    private bool TryBeginMarkerPresentation(MumbleLocationKey location, out long generation)
+    {
+        lock (_markerStateGate)
+        {
+            if (_visibleMarkerStopped || _latestMarkerState.LocationKey != location)
+            {
+                generation = default;
+                return false;
+            }
+
+            generation = _markerPresentations.Begin(location);
+            return true;
         }
     }
 
@@ -433,10 +555,17 @@ public sealed class MapOverlayWindow : Window
         MarkerMirrorSnapshot snapshot,
         VisibleMarkerSettings settings)
     {
+        MumbleLocationKey activeLocation;
+        lock (_markerStateGate)
+        {
+            activeLocation = _latestMarkerState.LocationKey;
+        }
+
         _visibleMarkerPresentation = VisibleMarkerPresentationPolicy.Create(
             snapshot,
             settings,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow,
+            activeLocation);
         UpdateVisibleMarkerStatus(_visibleMarkerPresentation.StatusText);
         RenderVisibleMarkers();
     }
@@ -466,7 +595,8 @@ public sealed class MapOverlayWindow : Window
     {
         _visibleMarkerCanvas.Children.Clear();
         if (_visibleMarkerPresentation.StatusText != "READY" ||
-            _lastMarkerView is not { } view)
+            _lastMarkerView is not { } view ||
+            _visibleMarkerPresentation.LocationKey != view.LocationKey)
         {
             return;
         }
@@ -769,9 +899,31 @@ public readonly record struct VisibleMarkerPresentationItem(
     string ColorHex,
     string Tooltip);
 
-public sealed record VisibleMarkerPresentation(
-    string StatusText,
-    ImmutableArray<VisibleMarkerPresentationItem> Markers);
+public sealed record VisibleMarkerPresentation
+{
+    public VisibleMarkerPresentation(
+        string statusText,
+        ImmutableArray<VisibleMarkerPresentationItem> markers)
+        : this(statusText, default, markers)
+    {
+    }
+
+    public VisibleMarkerPresentation(
+        string statusText,
+        MumbleLocationKey locationKey,
+        ImmutableArray<VisibleMarkerPresentationItem> markers)
+    {
+        StatusText = statusText;
+        LocationKey = locationKey;
+        Markers = markers.IsDefault
+            ? ImmutableArray<VisibleMarkerPresentationItem>.Empty
+            : markers;
+    }
+
+    public string StatusText { get; }
+    public MumbleLocationKey LocationKey { get; }
+    public ImmutableArray<VisibleMarkerPresentationItem> Markers { get; }
+}
 
 public static class VisibleMarkerPresentationPolicy
 {
@@ -780,24 +932,36 @@ public static class VisibleMarkerPresentationPolicy
     public static VisibleMarkerPresentation Create(
         MarkerMirrorSnapshot snapshot,
         VisibleMarkerSettings settings,
-        DateTimeOffset now)
+        DateTimeOffset now) =>
+        Create(snapshot, settings, now, snapshot.LocationKey);
+
+    public static VisibleMarkerPresentation Create(
+        MarkerMirrorSnapshot snapshot,
+        VisibleMarkerSettings settings,
+        DateTimeOffset now,
+        MumbleLocationKey activeLocation)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(settings);
 
         if (!settings.Enabled)
         {
-            return Empty(MarkerMirrorStatus.Paused);
+            return Empty(MarkerMirrorStatus.Paused, activeLocation);
+        }
+
+        if (snapshot.LocationKey != activeLocation)
+        {
+            return Empty(MarkerMirrorStatus.Paused, activeLocation);
         }
 
         if (snapshot.Status != MarkerMirrorStatus.Ready)
         {
-            return Empty(snapshot.Status);
+            return Empty(snapshot.Status, activeLocation);
         }
 
         if (now >= snapshot.Timestamp && now - snapshot.Timestamp > MaximumSnapshotAge)
         {
-            return Empty(MarkerMirrorStatus.Paused);
+            return Empty(MarkerMirrorStatus.Paused, activeLocation);
         }
 
         var markers = ImmutableArray.CreateBuilder<VisibleMarkerPresentationItem>();
@@ -815,11 +979,13 @@ public static class VisibleMarkerPresentationPolicy
                 $"{LabelFor(marker.Kind)} - VISIBLE / APPROXIMATE"));
         }
 
-        return new VisibleMarkerPresentation("READY", markers.ToImmutable());
+        return new VisibleMarkerPresentation("READY", activeLocation, markers.ToImmutable());
     }
 
-    private static VisibleMarkerPresentation Empty(MarkerMirrorStatus status) =>
-        new(StatusFor(status), ImmutableArray<VisibleMarkerPresentationItem>.Empty);
+    private static VisibleMarkerPresentation Empty(
+        MarkerMirrorStatus status,
+        MumbleLocationKey locationKey) =>
+        new(StatusFor(status), locationKey, ImmutableArray<VisibleMarkerPresentationItem>.Empty);
 
     private static bool IsEnabled(MarkerKind kind, VisibleMarkerSettings settings) => kind switch
     {
