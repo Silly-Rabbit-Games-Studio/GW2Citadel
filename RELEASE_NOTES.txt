@@ -1,3 +1,9 @@
+GW2Citadel v0.2.0-preview.10 - Statistics Header Readability Fix
+
+- Changes all statistics column headers from low-contrast grey text to solid black lettering.
+- Keeps the light header background and adds clearer column dividers.
+- Applies the fix consistently to Combat, Healing, Boons, NPCs, Siege, and Real Time.
+
 GW2Citadel v0.2.0-preview.9 - Typed Statistics Preview
 
 - Normalizes supported ArcDPS bridge and Healing Stats events into one encounter model.

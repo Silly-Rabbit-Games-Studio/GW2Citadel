@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -236,6 +237,7 @@ public sealed class StatisticsWindow : Window
             Foreground = new SolidColorBrush(Color.FromRgb(232, 237, 243)),
             RowBackground = new SolidColorBrush(Color.FromRgb(22, 28, 37)),
             AlternatingRowBackground = new SolidColorBrush(Color.FromRgb(27, 36, 48)),
+            ColumnHeaderStyle = MakeColumnHeaderStyle(),
             GridLinesVisibility = DataGridGridLinesVisibility.None,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto
         };
@@ -261,6 +263,28 @@ public sealed class StatisticsWindow : Window
             Foreground = new SolidColorBrush(Color.FromRgb(230, 185, 92)),
             Background = new SolidColorBrush(Color.FromRgb(38, 47, 59))
         };
+    }
+
+    private static Style MakeColumnHeaderStyle()
+    {
+        var style = new Style(typeof(DataGridColumnHeader));
+        style.Setters.Add(new Setter(
+            Control.BackgroundProperty,
+            new SolidColorBrush(Color.FromRgb(
+                StatisticsGridPalette.HeaderRed,
+                StatisticsGridPalette.HeaderGreen,
+                StatisticsGridPalette.HeaderBlue))));
+        style.Setters.Add(new Setter(
+            Control.ForegroundProperty,
+            new SolidColorBrush(Color.FromRgb(
+                StatisticsGridPalette.HeaderTextRed,
+                StatisticsGridPalette.HeaderTextGreen,
+                StatisticsGridPalette.HeaderTextBlue))));
+        style.Setters.Add(new Setter(Control.BorderBrushProperty,
+            new SolidColorBrush(Color.FromRgb(76, 91, 108))));
+        style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(0, 0, 1, 1)));
+        style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(8, 5, 8, 5)));
+        return style;
     }
 
     private static void Replace<T>(ObservableCollection<T> target, IReadOnlyList<T> source)

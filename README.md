@@ -23,7 +23,7 @@ The fixer verifies the patched DLL with SHA-256 and creates a timestamped backup
 
 ## Visible Marker Mirror preview
 
-`v0.2.0-preview.9` is a local Windows testing build, not a final release. Its optional **VISIBLE GW2 MARKERS** control mirrors only friendly marker icons that are visibly present inside the Guild Wars 2 minimap crop. Supported types are commander tags, party/squad dots, mentor tags, and squad map markers. Preview 9 keeps capture bound to the verified Guild Wars 2 process while the user operates GW2Citadel controls; unrelated foreground applications still pause capture. It also reads the documented Mumble identity `commander` flag and shows the local player's active Commander marker without relying on screen recognition.
+`v0.2.0-preview.10` is a local Windows testing build, not a final release. Its optional **VISIBLE GW2 MARKERS** control mirrors only friendly marker icons that are visibly present inside the Guild Wars 2 minimap crop. Supported types are commander tags, party/squad dots, mentor tags, and squad map markers. Preview 10 keeps capture bound to the verified Guild Wars 2 process while the user operates GW2Citadel controls; unrelated foreground applications still pause capture. It also reads the documented Mumble identity `commander` flag and shows the local player's active Commander marker without relying on screen recognition.
 
 - The feature is off until you opt in. **Show All Commander Tags** only affects public commander tags that Guild Wars 2 visibly rendered; turning it off removes them after the two-frame confirmation window.
 - The Balanced default samples the minimap at 5 FPS. Low and Smooth are optional capture-rate choices. North-up and rotating minimaps use approximate screen-to-map alignment, so icons are labeled **VISIBLE / APPROXIMATE** rather than presented as exact positions.
@@ -35,7 +35,7 @@ Screen capture and overlays may be affected by future ArenaNet policy or client 
 
 ### Typed statistics and Real Time preview
 
-Preview 9 routes supported ArcDPS bridge and Healing Stats messages through one typed encounter model. Combat, healing, boons, NPCs, and WvW siege therefore share the same encounter clock and reset. **COLUMN DETAIL** has three persistent positions: **ESSENTIAL**, **STANDARD**, and **DETAILED**. The statistics window can be minimized, dragged, and resized.
+Preview 10 routes supported ArcDPS bridge and Healing Stats messages through one typed encounter model. Combat, healing, boons, NPCs, and WvW siege therefore share the same encounter clock and reset. **COLUMN DETAIL** has three persistent positions: **ESSENTIAL**, **STANDARD**, and **DETAILED**. The statistics window can be minimized, dragged, and resized. Statistics column headers use solid black lettering on a light header background for readability.
 
 The sixth **REAL TIME** tab shows bounded local diagnostics for connection, parsing, agent, damage, healing, boon, reset, and context records. It keeps at most 500 rows and can be cleared independently with **CLEAR REAL TIME FEED**; **RESET ENCOUNTER** clears the five encounter tables without silently erasing the diagnostic history. No Nexus binary is bundled or required. Only events exposed by the installed bridge/provider can be displayed, and live in-game accuracy still requires manual testing.
 
