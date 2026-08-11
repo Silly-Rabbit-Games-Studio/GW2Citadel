@@ -24,4 +24,27 @@ public sealed class CombatFrameCodecTests
         Assert.Equal(input.Kind, output.Kind);
         Assert.Equal(input.Payload.ToArray(), output.Payload.ToArray());
     }
+
+    [Theory]
+    [InlineData((byte)1)]
+    [InlineData(byte.MaxValue)]
+    public void EncodeRejectsUnsupportedProtocolVersions(byte protocolVersion)
+    {
+        var input = new CombatEnvelope(protocolVersion, 42, CombatMessageKind.CombatEvent, Array.Empty<byte>());
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => CombatFrameCodec.Encode(input));
+    }
+
+    [Theory]
+    [InlineData((byte)1)]
+    [InlineData(byte.MaxValue)]
+    public void DecodeRejectsUnsupportedProtocolVersions(byte protocolVersion)
+    {
+        byte[] frame = CombatFrameCodec.Encode(
+            new CombatEnvelope(2, 42, CombatMessageKind.CombatEvent, Array.Empty<byte>()));
+        frame[4] = protocolVersion;
+
+        Assert.False(CombatFrameCodec.TryDecode(frame, out _, out var reason));
+        Assert.Equal("unsupported protocol version", reason);
+    }
 }

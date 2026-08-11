@@ -6,9 +6,13 @@ public static class CombatFrameCodec
 {
     public const int MaximumFrameBytes = 65_536;
     private const int HeaderBytes = 18;
+    private const byte SupportedProtocolVersion = 2;
 
     public static byte[] Encode(CombatEnvelope value)
     {
+        if (value.ProtocolVersion != SupportedProtocolVersion)
+            throw new ArgumentOutOfRangeException(nameof(value));
+
         int length = checked(HeaderBytes + value.Payload.Length);
         if (length > MaximumFrameBytes)
             throw new ArgumentOutOfRangeException(nameof(value));
@@ -42,6 +46,12 @@ public static class CombatFrameCodec
         if (frame.Length < HeaderBytes)
         {
             reason = "truncated frame header";
+            return false;
+        }
+
+        if (frame[4] != SupportedProtocolVersion)
+        {
+            reason = "unsupported protocol version";
             return false;
         }
 
