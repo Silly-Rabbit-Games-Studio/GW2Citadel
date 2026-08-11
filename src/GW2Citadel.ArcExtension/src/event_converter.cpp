@@ -15,15 +15,16 @@ void CopyText(std::array<char, Size>& destination, const char* source) noexcept 
 }
 
 ActorEvidence MakeActor(
-    std::uint64_t agent,
+    std::uint64_t event_agent,
     std::uint16_t instance,
     std::uint16_t master_instance,
     const ag* metadata) noexcept {
     ActorEvidence result{};
-    result.agent = agent;
+    result.event_agent = event_agent;
     result.instance = instance;
     result.master_instance = master_instance;
     if (metadata == nullptr) return result;
+    result.callback_agent = static_cast<std::uint64_t>(metadata->id);
     result.profession = metadata->prof;
     result.elite = metadata->elite;
     result.team = metadata->team;
@@ -63,17 +64,12 @@ std::optional<ConvertedEvent> ConvertCombat(
     if (event.is_activation != 0) return std::nullopt;
 
     const std::int64_t raw_amount = event.buff != 0 ? event.buff_dmg : event.value;
-    if (raw_amount == 0) return std::nullopt;
+    if (raw_amount <= 0) return std::nullopt;
 
     ConvertedEvent result = MakeBase(event, source, target, skill_name);
     result.barrier_damage = event.overstack_value;
-    if (raw_amount < 0) {
-        result.kind = ConvertedEventKind::Healing;
-        result.amount = -raw_amount;
-    } else {
-        result.kind = ConvertedEventKind::Damage;
-        result.amount = raw_amount;
-    }
+    result.kind = ConvertedEventKind::Damage;
+    result.amount = raw_amount;
     return result;
 }
 
@@ -94,9 +90,24 @@ ConvertedEvent MakeContext(
     const cbtevent& event,
     const ag* source,
     const ag* target) noexcept {
-    ConvertedEvent result = MakeBase(event, source, target, nullptr);
+    ConvertedEvent result{};
     result.kind = ConvertedEventKind::Context;
     result.context = context;
+    result.state_change = event.is_statechange;
+    result.provider_time = event.time;
+    result.context_subgroup = event.dst_agent;
+    result.source = MakeActor(
+        event.src_agent,
+        event.src_instid,
+        event.src_master_instid,
+        source);
+    result.source.profession = static_cast<std::uint32_t>(event.value);
+    result.source.elite = static_cast<std::uint32_t>(event.buff_dmg);
+    result.target = MakeActor(
+        0,
+        event.dst_instid,
+        event.dst_master_instid,
+        target);
     return result;
 }
 
@@ -126,14 +137,21 @@ std::optional<ConvertedEvent> ConvertAgent(const ag* source, const ag* target) n
 
     ConvertedEvent result{};
     result.kind = ConvertedEventKind::Agent;
-    result.source.agent = static_cast<std::uint64_t>(source->id);
+    result.agent_change = source->elite == 1
+        ? AgentChangeKind::TargetChange
+        : source->prof != 0
+            ? AgentChangeKind::Addition
+            : AgentChangeKind::Removal;
+    result.source.callback_agent = static_cast<std::uint64_t>(source->id);
     result.source.team = source->team;
     CopyText(result.source.name, source->name);
-    if (target != nullptr) {
+    if (result.agent_change == AgentChangeKind::Addition && target != nullptr) {
         result.source.instance = static_cast<std::uint16_t>(target->id);
         result.source.profession = target->prof;
         result.source.elite = target->elite;
+        result.source.subgroup = target->team;
         result.source.self = target->self != 0;
+        CopyText(result.source.account_name, target->name);
     }
     return result;
 }

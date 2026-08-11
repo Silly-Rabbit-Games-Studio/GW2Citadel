@@ -39,30 +39,14 @@ cbtevent Combat(
     return event;
 }
 
-bool PreservesHealingAndRawActorEvidence() {
-    cbtevent event = Combat(1001, 2002, 895, -3456);
-    const ag source = Actor(1001, "Healer", 2, 27, 1, true);
-    const ag target = Actor(2002, "Recipient", 4, 55, 2);
+bool NegativeAmountsRemainUnsupported() {
+    cbtevent direct = Combat(1001, 2002, 895, -3456);
+    cbtevent buff = Combat(1001, 2002, 895, 0);
+    buff.buff = 1;
+    buff.buff_dmg = -3456;
 
-    const auto converted = Convert(event, &source, &target, "Healing Wave");
-
-    return converted.has_value() &&
-        converted->kind == ConvertedEventKind::Healing &&
-        converted->source.agent == 1001 &&
-        converted->target.agent == 2002 &&
-        converted->amount == 3456 &&
-        converted->skill_id == 895 &&
-        converted->provider_time == 55'000 &&
-        converted->source.profession == 2 &&
-        converted->source.elite == 27 &&
-        converted->source.team == 1 &&
-        converted->source.instance == 11 &&
-        converted->source.master_instance == 33 &&
-        converted->target.profession == 4 &&
-        converted->target.elite == 55 &&
-        converted->target.team == 2 &&
-        converted->target.instance == 22 &&
-        converted->target.master_instance == 44;
+    return !Convert(direct, nullptr, nullptr, "Healing Wave").has_value() &&
+        !Convert(buff, nullptr, nullptr, "Regeneration").has_value();
 }
 
 bool PreservesBoonRecipientAndDuration() {
@@ -75,8 +59,8 @@ bool PreservesBoonRecipientAndDuration() {
 
     return converted.has_value() &&
         converted->kind == ConvertedEventKind::Boon &&
-        converted->source.agent == 1001 &&
-        converted->target.agent == 2002 &&
+        converted->source.event_agent == 1001 &&
+        converted->target.event_agent == 2002 &&
         converted->duration_milliseconds == 4'500 &&
         converted->amount == 0;
 }
@@ -108,34 +92,102 @@ bool MapsOnlySupportedStateChanges() {
         !Convert(unsupported, nullptr, nullptr, nullptr).has_value();
 }
 
-bool PreservesDocumentedAgentCallbackEvidence() {
-    const ag source = Actor(1001, "Semimira", 0, 0, 7);
-    const ag metadata = Actor(51, "Account.1234", 4, 55, 3, true);
+bool AgentAdditionPreservesAccountAndSubgroupEvidence() {
+    const ag source = Actor(1001, "Semimira", 1, 0, 7);
+    const ag metadata = Actor(51, ":Account.1234", 4, 55, 3, true);
 
     const auto converted = ConvertAgent(&source, &metadata);
 
     return converted.has_value() &&
-        converted->source.agent == 1001 &&
+        converted->agent_change == AgentChangeKind::Addition &&
+        converted->source.event_agent == 0 &&
+        converted->source.callback_agent == 1001 &&
         std::string_view(converted->source.name.data()) == "Semimira" &&
+        std::string_view(converted->source.account_name.data()) == ":Account.1234" &&
         converted->source.profession == 4 &&
         converted->source.elite == 55 &&
         converted->source.team == 7 &&
+        converted->source.subgroup == 3 &&
         converted->source.instance == 51 &&
         converted->source.self;
+}
+
+bool AgentRemovalIsNotTreatedAsAddition() {
+    const ag removed = Actor(1001, "Semimira", 0, 0, 7);
+    const auto converted = ConvertAgent(&removed, nullptr);
+    return converted.has_value() &&
+        converted->agent_change == AgentChangeKind::Removal &&
+        converted->source.callback_agent == 1001 &&
+        converted->source.profession == 0 &&
+        converted->source.instance == 0;
+}
+
+bool TargetChangeIsNotTreatedAsAgentMembership() {
+    const ag target = Actor(2002, "Target", 0, 1, 0);
+    const auto converted = ConvertAgent(&target, nullptr);
+    return converted.has_value() &&
+        converted->agent_change == AgentChangeKind::TargetChange &&
+        converted->source.callback_agent == 2002;
+}
+
+bool EnterAndExitPreserveOverloadedContextFields() {
+    cbtevent enter = Combat(1001, 3, 0, 4);
+    enter.buff_dmg = 55;
+    enter.is_statechange = CBTS_ENTERCOMBAT;
+    const ag source = Actor(9001, "Semimira", 0, 0, 7, true);
+    const auto entered = Convert(enter, &source, nullptr, nullptr);
+
+    cbtevent exit = enter;
+    exit.is_statechange = CBTS_EXITCOMBAT;
+    const auto exited = Convert(exit, &source, nullptr, nullptr);
+
+    return entered.has_value() &&
+        entered->context == ContextKind::EnterCombat &&
+        entered->context_subgroup == 3 &&
+        entered->source.event_agent == 1001 &&
+        entered->source.callback_agent == 9001 &&
+        entered->source.profession == 4 &&
+        entered->source.elite == 55 &&
+        entered->target.event_agent == 0 &&
+        exited.has_value() &&
+        exited->context == ContextKind::ExitCombat &&
+        exited->context_subgroup == 3 &&
+        exited->target.event_agent == 0;
+}
+
+bool ConflictingEventAndCallbackAgentIdsRemainAuditable() {
+    cbtevent event = Combat(1001, 2002, 1234, 500);
+    const ag source = Actor(9001, "Source", 2, 27, 1);
+    const ag target = Actor(9002, "Target", 4, 55, 2);
+    const auto converted = Convert(event, &source, &target, "Strike");
+
+    return converted.has_value() &&
+        converted->source.event_agent == 1001 &&
+        converted->source.callback_agent == 9001 &&
+        converted->target.event_agent == 2002 &&
+        converted->target.callback_agent == 9002;
 }
 
 } // namespace
 
 int main() {
-    if (!PreservesHealingAndRawActorEvidence())
-        return Fail("Healing conversion must preserve source, recipient, amount, and raw actor evidence.");
+    if (!NegativeAmountsRemainUnsupported())
+        return Fail("Negative callback amounts must remain unsupported rather than inferred as healing.");
     if (!PreservesBoonRecipientAndDuration())
         return Fail("Boon conversion must preserve its recipient and applied duration.");
     if (!SkillIdAloneNeverCreatesHealing())
         return Fail("A skill id or name alone must never classify an event as healing.");
     if (!MapsOnlySupportedStateChanges())
         return Fail("Only explicitly supported state changes may become context events.");
-    if (!PreservesDocumentedAgentCallbackEvidence())
-        return Fail("Agent conversion must preserve documented callback metadata.");
+    if (!AgentAdditionPreservesAccountAndSubgroupEvidence())
+        return Fail("Agent additions must preserve account and subgroup evidence from dst.");
+    if (!AgentRemovalIsNotTreatedAsAddition())
+        return Fail("Agent removals must be distinct from additions.");
+    if (!TargetChangeIsNotTreatedAsAgentMembership())
+        return Fail("Target changes must be distinct from agent membership changes.");
+    if (!EnterAndExitPreserveOverloadedContextFields())
+        return Fail("Enter/exit context must preserve subgroup, profession, and elite overloads.");
+    if (!ConflictingEventAndCallbackAgentIdsRemainAuditable())
+        return Fail("Event agent IDs and callback ag.id associations must remain distinct.");
     return 0;
 }

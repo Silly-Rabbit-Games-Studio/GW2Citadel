@@ -17,7 +17,6 @@ inline constexpr std::uint8_t CBTS_BUFFAPPLY = 69;
 enum class ConvertedEventKind : std::uint8_t {
     Agent,
     Damage,
-    Healing,
     Boon,
     Context,
 };
@@ -28,22 +27,34 @@ enum class ContextKind : std::uint8_t {
     ExitCombat,
 };
 
+enum class AgentChangeKind : std::uint8_t {
+    None,
+    Addition,
+    Removal,
+    TargetChange,
+};
+
 struct ActorEvidence {
-    std::uint64_t agent{0};
+    std::uint64_t event_agent{0};
+    std::uint64_t callback_agent{0};
     std::uint32_t profession{0};
     std::uint32_t elite{0};
     std::uint16_t team{0};
+    std::uint16_t subgroup{0};
     std::uint16_t instance{0};
     std::uint16_t master_instance{0};
     bool self{false};
     std::array<char, 64> name{};
+    std::array<char, 64> account_name{};
 };
 
 struct ConvertedEvent {
     ConvertedEventKind kind{ConvertedEventKind::Context};
     ContextKind context{ContextKind::None};
+    AgentChangeKind agent_change{AgentChangeKind::None};
     ActorEvidence source{};
     ActorEvidence target{};
+    std::uint64_t context_subgroup{0};
     std::uint32_t skill_id{0};
     std::int64_t amount{0};
     std::int64_t duration_milliseconds{0};
