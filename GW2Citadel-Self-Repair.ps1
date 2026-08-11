@@ -14,6 +14,7 @@ param(
     [string]$PublicKeyPath,
     [string]$CurrentVersion = '',
     [string]$InstallRoot,
+    [string]$CompatibilityStatePath,
     [string]$PendingPlanPath,
     [int]$WaitForProcessId = 0,
     [string]$RelaunchPath
@@ -77,6 +78,150 @@ function Test-GW2CitadelRepositoryUrl {
 function Test-GW2CitadelSha256 {
     param([AllowNull()][string]$Value)
     return -not [string]::IsNullOrWhiteSpace($Value) -and $Value -cmatch '^[A-Fa-f0-9]{64}$'
+}
+
+function Test-GW2CitadelPatcher2Manifest {
+    param([Parameter(Mandatory = $true)]$Manifest)
+
+    try {
+        $detachedSignature = [string]$Manifest.signature.detachedSignature
+        if ($Manifest.manifestVersion -ne 2 -or
+            $Manifest.repositoryOrigin -cne $script:GW2CitadelRepositoryOrigin -or
+            $Manifest.signature.algorithm -cne 'ECDSA_P256_SHA256' -or
+            $Manifest.signature.publicKeySha256 -cne $script:GW2CitadelPreviewPublicKeySha256 -or
+            [string]::IsNullOrWhiteSpace($detachedSignature) -or
+            [IO.Path]::GetFileName($detachedSignature) -cne $detachedSignature -or
+            -not $detachedSignature.EndsWith('.json.sig', [StringComparison]::Ordinal)) { return $false }
+        if ($Manifest.published -isnot [bool]) { return $false }
+        if ($Manifest.published -eq $false -and
+            -not ([string]$Manifest.dataClassification).StartsWith('non-production', [StringComparison]::OrdinalIgnoreCase)) { return $false }
+
+        $assets = @($Manifest.ownedAssets)
+        $names = @($assets | ForEach-Object { [string]$_.name })
+        if ($assets.Count -ne 2 -or @($names | Select-Object -Unique).Count -ne 2 -or
+            $names -ccontains 'd3d11.dll' -or
+            $names -cnotcontains 'GW2Citadel.exe' -or
+            $names -cnotcontains 'arcdps_gw2citadel.dll') { return $false }
+
+        $targets = @{
+            'GW2Citadel.exe' = 'install\GW2Citadel.exe'
+            'arcdps_gw2citadel.dll' = 'game\arcdps_gw2citadel.dll'
+        }
+        foreach ($asset in $assets) {
+            if (-not (Test-GW2CitadelRepositoryUrl -Url ([string]$asset.downloadUrl)) -or
+                -not (Test-GW2CitadelSha256 -Value ([string]$asset.sha256)) -or
+                $asset.size -is [bool] -or [long]$asset.size -le 0 -or
+                [string]$asset.target -cne $targets[[string]$asset.name] -or
+                $asset.compatibleGw2Build.minimum -is [bool] -or
+                $asset.compatibleGw2Build.maximum -is [bool] -or
+                [long]$asset.compatibleGw2Build.minimum -le 0 -or
+                [long]$asset.compatibleGw2Build.maximum -lt [long]$asset.compatibleGw2Build.minimum) { return $false }
+        }
+
+        return $Manifest.officialProvider.name -ceq 'd3d11.dll' -and
+            $Manifest.officialProvider.ownedByGW2Citadel -eq $false -and
+            [string]$Manifest.officialProvider.downloadUrl -ceq $script:ArcDpsDownloadUrl
+    }
+    catch { return $false }
+}
+
+function Assert-GW2CitadelPatcher2Manifest {
+    param([Parameter(Mandatory = $true)]$Manifest)
+
+    if (-not (Test-GW2CitadelPatcher2Manifest -Manifest $Manifest)) {
+        throw 'The Patcher 2 manifest failed its fixed-origin, ownership, size, SHA-256, or GW2-build validation.'
+    }
+}
+
+function Read-GW2CitadelPatcher2Manifest {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Patcher 2 manifest not found: $Path" }
+    $manifest = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    Assert-GW2CitadelPatcher2Manifest -Manifest $manifest
+    return $manifest
+}
+
+function Get-GW2CitadelVerifiedPatcher2Manifest {
+    param(
+        [Parameter(Mandatory = $true)][string]$ManifestPath,
+        [Parameter(Mandatory = $true)][string]$SignaturePath,
+        [Parameter(Mandatory = $true)][string]$PublicKeyPath
+    )
+
+    Assert-GW2CitadelManifestSignature -ManifestPath $ManifestPath -SignaturePath $SignaturePath -PublicKeyPath $PublicKeyPath
+    return Read-GW2CitadelPatcher2Manifest -Path $ManifestPath
+}
+
+function New-GW2CitadelUnknownBuildDecisions {
+    param([AllowEmptyString()][string]$GameBuild = '')
+
+    $observed = if ([string]::IsNullOrWhiteSpace($GameBuild)) { 'unknown' } else { $GameBuild }
+    $checkedAt = [datetimeoffset]::UtcNow.ToString('O')
+    $pending = {
+        param([string]$reason, [string]$requiredVersion)
+        [ordered]@{ state = 'Pending'; reason = $reason; observedVersion = $observed; requiredVersion = $requiredVersion; checkedAt = $checkedAt; canRun = $false }
+    }
+    $safe = {
+        param([string]$reason, [string]$requiredVersion)
+        [ordered]@{ state = 'Compatible'; reason = $reason; observedVersion = $observed; requiredVersion = $requiredVersion; checkedAt = $checkedAt; canRun = $true }
+    }
+
+    [ordered]@{
+        gw2Build = & $pending 'GW2 build is not present in a signed compatibility decision.' 'signed compatible GW2 build'
+        officialArcDps = & $pending 'Official arcDPS compatibility has not been confirmed for this GW2 build.' 'signed compatible GW2 build'
+        extension = & $pending 'Owned combat extension is paused until a signed compatible build is available.' 'signed compatible GW2 build'
+        companionProtocol = & $pending 'Combat protocol is paused with the owned extension.' 'protocol 2 on a compatible extension'
+        mumbleLink = & $safe 'MumbleLink is read-only and remains available while combat compatibility is pending.' 'supported MumbleLink parser'
+        apiCache = & $safe 'ArenaNet API and local cache features remain available while combat is paused.' 'current installed schema'
+        recognitionData = & $safe 'Signed recognition data remains usable independently of live combat.' 'current signed recognition data'
+        reportSchema = & $safe 'Previously saved reports remain readable while live combat is paused.' 'current report schema'
+    }
+}
+
+function Write-GW2CitadelPatcher2State {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)]$Decisions,
+        [object[]]$PendingProviders = @()
+    )
+
+    $existing = $null
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        try { $existing = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json } catch { $existing = $null }
+    }
+
+    $providers = @($PendingProviders | Where-Object { $null -ne $_ })
+    if ($providers.Count -eq 0 -and $existing -and $existing.pending) {
+        $providers = @($existing.pending.providers | Where-Object { $null -ne $_ })
+    }
+    if ($providers.Count -gt 0) {
+        $providerNames = @($providers | ForEach-Object { [string]$_.name })
+        if ($providers.Count -ne 2 -or @($providerNames | Select-Object -Unique).Count -ne 2 -or
+            $providerNames -cnotcontains 'official arcDPS' -or $providerNames -cnotcontains 'owned extension') {
+            throw 'A Patcher 2 provider plan must contain exactly official arcDPS and the owned extension.'
+        }
+        foreach ($provider in $providers) {
+            if ([string]::IsNullOrWhiteSpace([string]$provider.stagedPath) -or
+                -not (Test-GW2CitadelSha256 -Value ([string]$provider.sha256))) {
+                throw 'A Patcher 2 provider plan contains incomplete staging evidence.'
+            }
+        }
+    }
+
+    $state = [ordered]@{ schemaVersion = 1 }
+    foreach ($name in @('gw2Build', 'officialArcDps', 'extension', 'companionProtocol', 'mumbleLink', 'apiCache', 'recognitionData', 'reportSchema')) {
+        $incomingProperty = if ($Decisions -is [Collections.IDictionary] -and $Decisions.Contains($name)) {
+            [pscustomobject]@{ Value = $Decisions[$name] }
+        }
+        else { $Decisions.PSObject.Properties[$name] }
+        $existingProperty = if ($existing) { $existing.PSObject.Properties[$name] } else { $null }
+        if ($incomingProperty) { $state[$name] = $incomingProperty.Value }
+        elseif ($existingProperty) { $state[$name] = $existingProperty.Value }
+    }
+    $state.pending = [ordered]@{ providers = $providers }
+    Write-GW2CitadelDurableJson -Path $Path -Value $state
+    return [pscustomobject]$state
 }
 
 function Read-GW2CitadelManifest {
@@ -2421,6 +2566,9 @@ if (-not $LibraryMode) {
             $arguments.SignaturePath = $SignaturePath
         }
         Invoke-GW2CitadelProductionUpdateCheck @arguments | Format-List | Out-Host
+        if (-not [string]::IsNullOrWhiteSpace($CompatibilityStatePath)) {
+            Write-GW2CitadelPatcher2State -Path $CompatibilityStatePath -Decisions (New-GW2CitadelUnknownBuildDecisions -GameBuild ([string]$gameBuild)) | Out-Null
+        }
     }
     elseif ($InstallPendingUpdate) {
         if ([string]::IsNullOrWhiteSpace($PendingPlanPath)) { $PendingPlanPath = Join-Path (Get-GW2CitadelUpdaterRoot) 'pending-update.json' }
@@ -2447,6 +2595,9 @@ if (-not $LibraryMode) {
                     $arguments.SignaturePath = $SignaturePath
                 }
                 Invoke-GW2CitadelProductionUpdateCheck @arguments | Format-List | Out-Host
+                if (-not [string]::IsNullOrWhiteSpace($CompatibilityStatePath)) {
+                    Write-GW2CitadelPatcher2State -Path $CompatibilityStatePath -Decisions (New-GW2CitadelUnknownBuildDecisions -GameBuild ([string]$gameBuild)) | Out-Null
+                }
             }
             catch { Write-Warning $_.Exception.Message }
         }

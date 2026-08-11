@@ -124,6 +124,34 @@ public sealed class UpdateCoordinatorTests
         }
     }
 
+    [Fact]
+    public async Task PowerShellCheckReceivesTheCompatibilityStatePath()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "gw2citadel-update-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "trust"));
+        string statePath = Path.Combine(root, "updater", "compatibility.json");
+        string observedPath = Path.Combine(root, "observed-state-path.txt");
+        string escapedObservedPath = observedPath.Replace("'", "''", StringComparison.Ordinal);
+        await File.WriteAllTextAsync(
+            Path.Combine(root, "GW2Citadel-Self-Repair.ps1"),
+            $"param([switch]$RunProductionUpdateCheck,[string]$CurrentVersion,[string]$InstallRoot,[string]$PublicKeyPath,[string]$CompatibilityStatePath) [IO.File]::WriteAllText('{escapedObservedPath}', $CompatibilityStatePath)");
+        await File.WriteAllTextAsync(
+            Path.Combine(root, "trust", "visible-marker-preview-signing-public.cer"),
+            "test");
+        try
+        {
+            var runner = new PowerShellUpdateCheckRunner(root, "0.2.0-preview.13", statePath);
+
+            await runner.RunCheckAsync(CancellationToken.None);
+
+            Assert.Equal(statePath, await File.ReadAllTextAsync(observedPath));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private sealed class ManualCadence : IUpdateCadence
     {
         private readonly SemaphoreSlim _ticks = new(0);

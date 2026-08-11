@@ -226,7 +226,10 @@ public sealed class UpdateApplicationLifetime
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "GW2Citadel",
             "Updater");
-        var runner = new PowerShellUpdateCheckRunner(baseDirectory, version);
+        var runner = new PowerShellUpdateCheckRunner(
+            baseDirectory,
+            version,
+            Path.Combine(updaterRoot, "compatibility.json"));
         var cadence = new FixedUpdateCadence(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(20));
         return new UpdateApplicationLifetime(
             new UpdateCoordinator(runner, cadence),
@@ -315,11 +318,16 @@ public sealed class PowerShellUpdateCheckRunner : IUpdateCheckRunner
 {
     private readonly string _baseDirectory;
     private readonly string _version;
+    private readonly string? _compatibilityStatePath;
 
-    public PowerShellUpdateCheckRunner(string baseDirectory, string version)
+    public PowerShellUpdateCheckRunner(
+        string baseDirectory,
+        string version,
+        string? compatibilityStatePath = null)
     {
         _baseDirectory = baseDirectory;
         _version = version;
+        _compatibilityStatePath = compatibilityStatePath;
     }
 
     public async Task RunCheckAsync(CancellationToken cancellationToken)
@@ -329,12 +337,20 @@ public sealed class PowerShellUpdateCheckRunner : IUpdateCheckRunner
         if (!File.Exists(script) || !File.Exists(publicKey))
             return;
 
-        using Process process = StartPowerShell(
-            script,
+        var arguments = new System.Collections.Generic.List<string>
+        {
             "-RunProductionUpdateCheck",
             "-CurrentVersion", _version,
             "-InstallRoot", _baseDirectory,
-            "-PublicKeyPath", publicKey);
+            "-PublicKeyPath", publicKey
+        };
+        if (!string.IsNullOrWhiteSpace(_compatibilityStatePath))
+        {
+            arguments.Add("-CompatibilityStatePath");
+            arguments.Add(_compatibilityStatePath);
+        }
+
+        using Process process = StartPowerShell(script, arguments.ToArray());
         try
         {
             await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);

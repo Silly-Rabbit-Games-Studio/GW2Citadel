@@ -8,6 +8,7 @@ $publicSigningKeyPath = Join-Path $repoRoot 'trust\visible-marker-preview-signin
 
 . $repairScript -LibraryMode
 $previewManifestPath = Join-Path $repoRoot 'artifacts\manifests\GW2Citadel-visible-marker-preview.json'
+$patcher2ManifestPath = Join-Path $repoRoot 'artifacts\manifests\GW2Citadel-patcher2-preview.json'
 $currentPreviewVersion = (Get-Content -LiteralPath $previewManifestPath -Raw | ConvertFrom-Json).installedVersion
 
 function New-CompleteCompatibilitySet {
@@ -71,6 +72,73 @@ function Set-TestCompatibilitySource {
     }
     else {
         Set-Content -LiteralPath $Path -Value $Text
+    }
+}
+
+Describe 'Patcher 2 compatibility state and owned manifest' {
+    It 'contains only the two owned files and never claims official arcDPS as an owned asset' {
+        $manifest = Get-GW2CitadelVerifiedPatcher2Manifest -ManifestPath $patcher2ManifestPath -SignaturePath "$patcher2ManifestPath.sig" -PublicKeyPath $publicSigningKeyPath
+
+        (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $true
+        @($manifest.ownedAssets).Count | Should Be 2
+        @($manifest.ownedAssets.name) | Should Be @('GW2Citadel.exe', 'arcdps_gw2citadel.dll')
+        @($manifest.ownedAssets | Where-Object name -ceq 'd3d11.dll').Count | Should Be 0
+        $manifest.repositoryOrigin | Should Be 'https://github.com/gameforgecollective/GW2Citadel'
+        $manifest.published | Should Be $false
+        $manifest.dataClassification | Should Match 'non-production'
+
+        foreach ($asset in $manifest.ownedAssets) {
+            $asset.downloadUrl | Should Match '^https://github\.com/gameforgecollective/GW2Citadel/releases/download/'
+            $asset.sha256 | Should Match '^[A-F0-9]{64}$'
+            ([long]$asset.size) | Should BeGreaterThan 0
+            $asset.target | Should Not BeNullOrEmpty
+            ([long]$asset.compatibleGw2Build.minimum) | Should BeGreaterThan 0
+            ([long]$asset.compatibleGw2Build.maximum) | Should BeGreaterThan 0
+        }
+    }
+
+    It 'rejects d3d11.dll and non-GitHub origins from an owned manifest' {
+        $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+        $manifest.ownedAssets += [pscustomobject]@{
+            name = 'd3d11.dll'
+            downloadUrl = 'https://github.com/gameforgecollective/GW2Citadel/releases/download/test/d3d11.dll'
+            sha256 = ('A' * 64)
+            size = 1
+            target = 'd3d11.dll'
+            compatibleGw2Build = [pscustomobject]@{ minimum = 1; maximum = 1 }
+        }
+        (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
+
+        $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+        $manifest.ownedAssets[0].downloadUrl = 'https://example.invalid/GW2Citadel.exe'
+        (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
+    }
+
+    It 'does not erase a staged provider plan on a later empty check' {
+        $statePath = Join-Path $TestDrive 'patcher2-state.json'
+        $providers = @(
+            [pscustomobject]@{ name = 'official arcDPS'; stagedPath = 'stage\d3d11.dll'; sha256 = ('A' * 64) },
+            [pscustomobject]@{ name = 'owned extension'; stagedPath = 'stage\arcdps_gw2citadel.dll'; sha256 = ('B' * 64) }
+        )
+
+        Write-GW2CitadelPatcher2State -Path $statePath -Decisions @() -PendingProviders $providers | Out-Null
+        $second = Write-GW2CitadelPatcher2State -Path $statePath -Decisions @() -PendingProviders @()
+
+        @($second.pending.providers).Count | Should Be 2
+        @((Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json).pending.providers).Count | Should Be 2
+    }
+
+    It 'writes all eight decisions while keeping safe features available for an unknown build' {
+        $statePath = Join-Path $TestDrive 'unknown-build-state.json'
+        $decisions = New-GW2CitadelUnknownBuildDecisions -GameBuild '170001'
+
+        $state = Write-GW2CitadelPatcher2State -Path $statePath -Decisions $decisions
+
+        @($state.PSObject.Properties.Name | Where-Object { $_ -in @('gw2Build', 'officialArcDps', 'extension', 'companionProtocol', 'mumbleLink', 'apiCache', 'recognitionData', 'reportSchema') }).Count | Should Be 8
+        $state.extension.state | Should Be 'Pending'
+        $state.extension.canRun | Should Be $false
+        $state.mumbleLink.canRun | Should Be $true
+        $state.apiCache.canRun | Should Be $true
     }
 }
 
