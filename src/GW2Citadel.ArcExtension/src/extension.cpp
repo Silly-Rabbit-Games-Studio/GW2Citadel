@@ -16,6 +16,9 @@ void CombatCallback(
     std::uint64_t,
     std::uint64_t) noexcept {
     auto callback = g_sink.EnterCallback();
+#if defined(GW2CITADEL_EXTENSION_TESTING)
+    CitadelTestPause(ExtensionTestPausePoint::AfterCallbackEntry);
+#endif
     if (!callback) return;
 
     if (event != nullptr) {
@@ -71,6 +74,10 @@ void CitadelEventSink::Stop() noexcept {
     running_.store(false, std::memory_order_release);
     while (callback_entry_lock_.test_and_set(std::memory_order_acquire)) {
     }
+#if defined(GW2CITADEL_EXTENSION_TESTING)
+    CitadelTestSignalShutdownEntered();
+    CitadelTestPause(ExtensionTestPausePoint::ShutdownEntryLockHeld);
+#endif
     while (producer_lock_.test_and_set(std::memory_order_acquire)) {
     }
     pending_.store(0, std::memory_order_release);
@@ -84,12 +91,13 @@ void CitadelEventSink::Stop() noexcept {
     }
 }
 
-CitadelEventSink::CallbackFlightGuard::CallbackFlightGuard(CitadelEventSink* sink) noexcept
-    : sink_(sink) {}
+CitadelEventSink::CallbackFlightGuard::CallbackFlightGuard(CitadelEventSink* sink, bool admitted) noexcept
+    : sink_(sink), admitted_(admitted) {}
 
 CitadelEventSink::CallbackFlightGuard::CallbackFlightGuard(CallbackFlightGuard&& other) noexcept
-    : sink_(other.sink_) {
+    : sink_(other.sink_), admitted_(other.admitted_) {
     other.sink_ = nullptr;
+    other.admitted_ = false;
 }
 
 CitadelEventSink::CallbackFlightGuard::~CallbackFlightGuard() {
@@ -97,23 +105,24 @@ CitadelEventSink::CallbackFlightGuard::~CallbackFlightGuard() {
 }
 
 CitadelEventSink::CallbackFlightGuard::operator bool() const noexcept {
-    return sink_ != nullptr;
+    return admitted_;
 }
 
 CitadelEventSink::CallbackFlightGuard CitadelEventSink::EnterCallback() noexcept {
+    callbacks_in_flight_.fetch_add(1, std::memory_order_acq_rel);
+
     if (callback_entry_lock_.test_and_set(std::memory_order_acquire)) {
         dropped_.fetch_add(1, std::memory_order_relaxed);
-        return CallbackFlightGuard(nullptr);
+        return CallbackFlightGuard(this, false);
     }
 
     if (!running_.load(std::memory_order_acquire)) {
         callback_entry_lock_.clear(std::memory_order_release);
-        return CallbackFlightGuard(nullptr);
+        return CallbackFlightGuard(this, false);
     }
 
-    callbacks_in_flight_.fetch_add(1, std::memory_order_acq_rel);
     callback_entry_lock_.clear(std::memory_order_release);
-    return CallbackFlightGuard(this);
+    return CallbackFlightGuard(this, true);
 }
 
 bool CitadelEventSink::AcceptCombat(const cbtevent& event) noexcept {

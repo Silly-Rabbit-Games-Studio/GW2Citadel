@@ -11,9 +11,13 @@
 enum class ExtensionTestPausePoint {
     BeforeTryPush,
     AfterProducerFlagClear,
+    AfterCallbackEntry,
+    ShutdownEntryLockHeld,
+    Count,
 };
 
 void CitadelTestPause(ExtensionTestPausePoint point) noexcept;
+void CitadelTestSignalShutdownEntered() noexcept;
 void CitadelTestSignalReleaseStopCompleted() noexcept;
 #endif
 
@@ -40,9 +44,10 @@ public:
 
     private:
         friend class CitadelEventSink;
-        explicit CallbackFlightGuard(CitadelEventSink* sink) noexcept;
+        CallbackFlightGuard(CitadelEventSink* sink, bool admitted) noexcept;
 
         CitadelEventSink* sink_{nullptr};
+        bool admitted_{false};
     };
 
     bool Start() noexcept;

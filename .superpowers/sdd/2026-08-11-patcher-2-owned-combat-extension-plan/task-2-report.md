@@ -36,3 +36,13 @@ The build script uses `C:\.gw2citadel-build\arc-extension` as a short generated 
 - Red evidence: `powershell -ExecutionPolicy Bypass -File scripts\Build-ArcExtension.ps1 -TestOnly` failed with `Release must wait for a callback paused before TryPush.` before the guard was added.
 - Final command: `powershell -ExecutionPolicy Bypass -File scripts\Build-ArcExtension.ps1 -Configuration Release`.
 - Final output: native lifecycle suite passed `1/1`; output DLL is AMD64 (`0x8664`); `dumpbin /exports` reports only `get_init_addr` and `get_release_addr`.
+
+## Fix round 2: rejected callback accounting and shutdown handshake
+
+- Test file: `src/GW2Citadel.ArcExtension/tests/extension_lifecycle_tests.cpp`.
+- The callback guard now increments the in-flight counter before admission is decided and retains that count until the callback returns, including when shutdown or the entry lock rejects the callback.
+- Added a shutdown-entry signal immediately after `Stop` acquires its callback-entry lock. The existing pause-point tests wait for this signal before asserting that release remains blocked.
+- Added a rejected-callback case: it pauses shutdown while the entry lock is held, pauses the rejected callback after guard entry, releases shutdown, and proves release cannot complete until the callback exits.
+- Red evidence: `powershell -ExecutionPolicy Bypass -File scripts\Build-ArcExtension.ps1 -TestOnly` failed with `Release must wait for a rejected callback to exit.` before rejected callbacks were retained in the in-flight count.
+- Final command: `powershell -ExecutionPolicy Bypass -File scripts\Build-ArcExtension.ps1 -Configuration Release`.
+- Final output: native lifecycle suite passed `1/1`; output DLL is AMD64 (`0x8664`); `dumpbin /exports` reports only `get_init_addr` and `get_release_addr`.
