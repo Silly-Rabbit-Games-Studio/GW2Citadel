@@ -88,8 +88,7 @@ std::optional<ConvertedEvent> ConvertBoon(
 ConvertedEvent MakeContext(
     ContextKind context,
     const cbtevent& event,
-    const ag* source,
-    const ag* target) noexcept {
+    const ag* source) noexcept {
     ConvertedEvent result{};
     result.kind = ConvertedEventKind::Context;
     result.context = context;
@@ -103,11 +102,6 @@ ConvertedEvent MakeContext(
         source);
     result.source.profession = static_cast<std::uint32_t>(event.value);
     result.source.elite = static_cast<std::uint32_t>(event.buff_dmg);
-    result.target = MakeActor(
-        0,
-        event.dst_instid,
-        event.dst_master_instid,
-        target);
     return result;
 }
 
@@ -122,9 +116,9 @@ std::optional<ConvertedEvent> Convert(
     case CBTS_COMBAT:
         return ConvertCombat(event, source, target, skill_name);
     case CBTS_ENTERCOMBAT:
-        return MakeContext(ContextKind::EnterCombat, event, source, target);
+        return MakeContext(ContextKind::EnterCombat, event, source);
     case CBTS_EXITCOMBAT:
-        return MakeContext(ContextKind::ExitCombat, event, source, target);
+        return MakeContext(ContextKind::ExitCombat, event, source);
     case CBTS_BUFFAPPLY:
         return ConvertBoon(event, source, target, skill_name);
     default:

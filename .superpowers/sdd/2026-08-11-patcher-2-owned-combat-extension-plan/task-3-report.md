@@ -69,3 +69,14 @@
   - Output: `extension_lifecycle_tests` passed; `event_converter_tests` passed; `100% tests passed, 0 tests failed out of 2`; `Built AMD64 extension: C:\.gw2citadel-build\arc-extension\Release\arcdps_gw2citadel.dll`.
 - Command: `dotnet test tests\GW2Citadel.Tests\GW2Citadel.Tests.csproj --filter "FullyQualifiedName~Statistics" --no-restore`
   - Output: `Passed! - Failed: 0, Passed: 50, Skipped: 0, Total: 50`.
+
+## Fix round 2: context records have no target actor
+
+- Strengthened the enter/exit test with a non-null callback target plus nonzero `dst_instid` and `dst_master_instid` values. It checks every `ActorEvidence` target field: event/callback IDs, profession, elite, team, subgroup, instance, master instance, self, name, and account name.
+- Red command: `powershell -File scripts\Build-ArcExtension.ps1 -TestOnly`.
+  - Output: lifecycle passed, converter failed with `Enter/exit context must preserve subgroup, profession, and elite overloads.`
+- Removed target construction from `MakeContext`; enter/exit records now leave the entire target payload default-initialized even when arcDPS supplies misleading callback target metadata or nonzero destination instance fields.
+- Final command: `powershell -File scripts\Build-ArcExtension.ps1 -Configuration Release`.
+  - Output: `extension_lifecycle_tests` passed; `event_converter_tests` passed; `100% tests passed, 0 tests failed out of 2`; `Built AMD64 extension: C:\.gw2citadel-build\arc-extension\Release\arcdps_gw2citadel.dll`.
+- Final command: `dotnet test tests\GW2Citadel.Tests\GW2Citadel.Tests.csproj --filter "FullyQualifiedName~Statistics" --no-restore`.
+  - Output: `Passed! - Failed: 0, Passed: 50, Skipped: 0, Total: 50`.

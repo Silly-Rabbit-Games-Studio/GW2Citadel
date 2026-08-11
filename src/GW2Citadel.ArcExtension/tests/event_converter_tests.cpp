@@ -130,16 +130,33 @@ bool TargetChangeIsNotTreatedAsAgentMembership() {
         converted->source.callback_agent == 2002;
 }
 
+bool IsEmptyActorEvidence(const ActorEvidence& actor) {
+    return actor.event_agent == 0 &&
+        actor.callback_agent == 0 &&
+        actor.profession == 0 &&
+        actor.elite == 0 &&
+        actor.team == 0 &&
+        actor.subgroup == 0 &&
+        actor.instance == 0 &&
+        actor.master_instance == 0 &&
+        !actor.self &&
+        actor.name[0] == '\0' &&
+        actor.account_name[0] == '\0';
+}
+
 bool EnterAndExitPreserveOverloadedContextFields() {
     cbtevent enter = Combat(1001, 3, 0, 4);
     enter.buff_dmg = 55;
+    enter.dst_instid = 77;
+    enter.dst_master_instid = 88;
     enter.is_statechange = CBTS_ENTERCOMBAT;
     const ag source = Actor(9001, "Semimira", 0, 0, 7, true);
-    const auto entered = Convert(enter, &source, nullptr, nullptr);
+    const ag misleading_target = Actor(9002, "Not a target", 8, 99, 6, true);
+    const auto entered = Convert(enter, &source, &misleading_target, nullptr);
 
     cbtevent exit = enter;
     exit.is_statechange = CBTS_EXITCOMBAT;
-    const auto exited = Convert(exit, &source, nullptr, nullptr);
+    const auto exited = Convert(exit, &source, &misleading_target, nullptr);
 
     return entered.has_value() &&
         entered->context == ContextKind::EnterCombat &&
@@ -148,11 +165,11 @@ bool EnterAndExitPreserveOverloadedContextFields() {
         entered->source.callback_agent == 9001 &&
         entered->source.profession == 4 &&
         entered->source.elite == 55 &&
-        entered->target.event_agent == 0 &&
+        IsEmptyActorEvidence(entered->target) &&
         exited.has_value() &&
         exited->context == ContextKind::ExitCombat &&
         exited->context_subgroup == 3 &&
-        exited->target.event_agent == 0;
+        IsEmptyActorEvidence(exited->target);
 }
 
 bool ConflictingEventAndCallbackAgentIdsRemainAuditable() {
