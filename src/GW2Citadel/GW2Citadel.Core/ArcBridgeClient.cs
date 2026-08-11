@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 
 namespace GW2Citadel.Core;
 
+/// <summary>Legacy bridge migration diagnostic. New integrations use <see cref="CitadelCombatClient"/>.</summary>
 public sealed class ArcBridgeClient : IDisposable
 {
 	private const string DefaultPipeName = "arcdps-bridge";

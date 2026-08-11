@@ -27,6 +27,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Native lifecycle test build failed.' }
 & $cmakePath --build $buildDirectory --config $Configuration --target event_converter_tests
 if ($LASTEXITCODE -ne 0) { throw 'Native event converter test build failed.' }
 
+& $cmakePath --build $buildDirectory --config $Configuration --target pipe_server_tests
+if ($LASTEXITCODE -ne 0) { throw 'Native pipe server test build failed.' }
+
 & $ctestPath --test-dir $buildDirectory -C $Configuration --output-on-failure
 if ($LASTEXITCODE -ne 0) { throw 'Native lifecycle tests failed.' }
 

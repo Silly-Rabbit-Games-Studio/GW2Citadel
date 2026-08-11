@@ -25,7 +25,13 @@ public sealed record NormalizedActor(
     uint Team,
     bool IsSelf,
     ushort InstanceId,
-    ushort MasterInstanceId);
+    ushort MasterInstanceId)
+{
+    public ulong EventAgentId { get; init; }
+    public ulong CallbackId { get; init; }
+    public string AccountName { get; init; } = "";
+    public ushort Subgroup { get; init; }
+}
 
 public sealed record NormalizedCombatEvent(
     NormalizedEventKind Kind,
@@ -39,4 +45,10 @@ public sealed record NormalizedCombatEvent(
     long Amount = 0,
     long DurationMilliseconds = 0,
     byte StateChange = 0,
-    string Status = "");
+    string Status = "")
+{
+    public byte ContextKind { get; init; }
+    public byte AgentChangeKind { get; init; }
+    public ulong ContextSubgroup { get; init; }
+    public uint BarrierDamage { get; init; }
+}

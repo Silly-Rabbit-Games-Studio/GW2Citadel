@@ -1,11 +1,13 @@
 #include "arcdps_extension.h"
 #include "citadel_event.h"
+#include "pipe_server.h"
 
 namespace {
 
 constexpr std::uint32_t kCitadelSignature = 0xC17ADE12u;
 
-CitadelEventSink g_sink;
+CitadelPipeServer g_pipe_server;
+CitadelEventSink g_sink(&g_pipe_server);
 std::uint32_t g_imgui_version = 0;
 
 void CombatCallback(
@@ -62,6 +64,9 @@ void ReleaseExtension() noexcept {
 
 } // namespace
 
+CitadelEventSink::CitadelEventSink(CitadelPipeServer* pipe_server) noexcept
+    : pipe_server_(pipe_server) {}
+
 bool CitadelEventSink::Start() noexcept {
     bool expected = false;
     if (!running_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
@@ -70,6 +75,10 @@ bool CitadelEventSink::Start() noexcept {
 
     pending_.store(0, std::memory_order_release);
     dropped_.store(0, std::memory_order_release);
+    if (pipe_server_ != nullptr && !pipe_server_->Start()) {
+        running_.store(false, std::memory_order_release);
+        return false;
+    }
     return true;
 }
 
@@ -92,6 +101,7 @@ void CitadelEventSink::Stop() noexcept {
         callbacks_in_flight_.wait(callbacks, std::memory_order_acquire);
         callbacks = callbacks_in_flight_.load(std::memory_order_acquire);
     }
+    if (pipe_server_ != nullptr) pipe_server_->Stop();
 }
 
 CitadelEventSink::CallbackFlightGuard::CallbackFlightGuard(CitadelEventSink* sink, bool admitted) noexcept
@@ -154,6 +164,7 @@ bool CitadelEventSink::AcceptAgent(const ag* source, const ag* target) noexcept 
 }
 
 std::size_t CitadelEventSink::PendingCount() const noexcept {
+    if (pipe_server_ != nullptr) return pipe_server_->PendingCount();
     return pending_.load(std::memory_order_acquire);
 }
 
@@ -162,6 +173,16 @@ std::uint64_t CitadelEventSink::DroppedCount() const noexcept {
 }
 
 bool CitadelEventSink::TryPush(const CitadelEvent& event) noexcept {
+    if (pipe_server_ != nullptr) {
+        if (pipe_server_->Enqueue(event)) {
+#if defined(GW2CITADEL_EXTENSION_TESTING)
+            CitadelTestPause(ExtensionTestPausePoint::AfterProducerFlagClear);
+#endif
+            return true;
+        }
+        dropped_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
     if (producer_lock_.test_and_set(std::memory_order_acquire)) {
         dropped_.fetch_add(1, std::memory_order_relaxed);
         return false;

@@ -25,8 +25,11 @@ void CitadelTestSignalReleaseStopCompleted() noexcept;
 
 using CitadelEvent = ConvertedEvent;
 
+class CitadelPipeServer;
+
 class CitadelEventSink final {
 public:
+    explicit CitadelEventSink(CitadelPipeServer* pipe_server = nullptr) noexcept;
     class CallbackFlightGuard final {
     public:
         CallbackFlightGuard(const CallbackFlightGuard&) = delete;
@@ -70,4 +73,5 @@ private:
     std::atomic<std::uint32_t> callbacks_in_flight_{0};
     std::atomic<std::size_t> pending_{0};
     std::atomic<std::uint64_t> dropped_{0};
+    CitadelPipeServer* pipe_server_{nullptr};
 };
