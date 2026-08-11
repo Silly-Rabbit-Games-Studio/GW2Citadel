@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -10,15 +9,17 @@ using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using GW2Citadel.Modules;
 using GW2Citadel.Statistics;
 
 namespace GW2Citadel;
 
 public sealed class StatisticsWindow : Window
 {
-    private readonly EncounterState _encounter = new();
-    private readonly RealTimeFeed _feed = new();
-    private readonly CombatEventNormalizer _compatibilityNormalizer = new();
+    private readonly OwnedStatisticsProvider _provider;
+    private readonly CombatModule _combatModule = new();
+    private readonly HealingModule _healingModule = new();
+    private readonly BoonModule _boonModule = new();
     private readonly TabControl _tabs = new();
     private readonly Dictionary<StatisticsTab, DataGrid> _grids = new();
     private readonly TextBlock _status;
@@ -38,10 +39,13 @@ public sealed class StatisticsWindow : Window
     public ObservableCollection<RealTimeRow> RealTime { get; } = new();
 
     public StatisticsWindow(
+        OwnedStatisticsProvider provider,
         double left,
         double top,
         ColumnDetailLevel columnDetail = ColumnDetailLevel.Essential)
     {
+        ArgumentNullException.ThrowIfNull(provider);
+        _provider = provider;
         Title = "GW2Citadel Statistics";
         Width = 540;
         Height = 285;
@@ -83,7 +87,7 @@ public sealed class StatisticsWindow : Window
 
         _status = new TextBlock
         {
-            Text = "Waiting for the GW2Citadel ArcDPS bridge.",
+            Text = _provider.StatusText,
             Foreground = new SolidColorBrush(Color.FromRgb(180, 190, 202)),
             FontSize = 11,
             Margin = new Thickness(6, 8, 6, 0)
@@ -105,7 +109,7 @@ public sealed class StatisticsWindow : Window
         _encounterTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _encounterTimer.Tick += (_, _) =>
         {
-            if (_encounter.ShouldReset(DateTimeOffset.UtcNow, _encounterTimeout))
+            if (_provider.ShouldReset(DateTimeOffset.UtcNow, _encounterTimeout))
                 ResetEncounter();
         };
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -113,36 +117,21 @@ public sealed class StatisticsWindow : Window
         {
             if (!_dirty) return;
             _dirty = false;
-            RefreshRows();
+            Render(_provider.CreateSnapshot());
         };
+        _provider.SnapshotChanged += OnSnapshotChanged;
+        _provider.StatusChanged += OnStatusChanged;
+        Render(_provider.CreateSnapshot());
+        RenderStatus(_provider.Status);
         _encounterTimer.Start();
         _refreshTimer.Start();
         Closed += (_, _) =>
         {
             _encounterTimer.Stop();
             _refreshTimer.Stop();
+            _provider.SnapshotChanged -= OnSnapshotChanged;
+            _provider.StatusChanged -= OnStatusChanged;
         };
-    }
-
-    public void Apply(NormalizedCombatEvent record)
-    {
-        _encounter.Apply(record);
-        _feed.Append(record);
-        _dirty = true;
-    }
-
-    public void ApplyBridgeEvent(JsonElement message)
-    {
-        foreach (NormalizedCombatEvent record in
-                 _compatibilityNormalizer.NormalizeArc(message, DateTimeOffset.UtcNow))
-            Apply(record);
-    }
-
-    public void ApplyHealingProviderEvent(JsonElement message)
-    {
-        foreach (NormalizedCombatEvent record in
-                 _compatibilityNormalizer.NormalizeHealing(message, DateTimeOffset.UtcNow))
-            Apply(record);
     }
 
     public void Select(StatisticsTab tab) => _tabs.SelectedIndex = (int)tab;
@@ -156,7 +145,6 @@ public sealed class StatisticsWindow : Window
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         Width = Math.Min(SystemParameters.WorkArea.Width, ColumnVisibilityPolicy.PreferredWidth(ColumnDetail));
-        _status.Text = $"Column detail: {ColumnDetail.ToString().ToUpperInvariant()}";
     }
 
     public void SetDetailedColumns(bool show) =>
@@ -165,58 +153,52 @@ public sealed class StatisticsWindow : Window
     public void SetEncounterTimeout(int minutes)
     {
         _encounterTimeout = TimeSpan.FromMinutes(Math.Clamp(minutes, 1, 30));
-        _status.Text = $"Automatic encounter reset: {(int)_encounterTimeout.TotalMinutes} minutes without combat.";
-    }
-
-    public void SetBridgeStatus(bool connected, string message)
-    {
-        Apply(new NormalizedCombatEvent(
-            NormalizedEventKind.Connection, "ArcDPS", DateTimeOffset.UtcNow, 0,
-            Status: connected ? "connected" : "disconnected"));
-        _status.Text = message;
-        _status.Foreground = new SolidColorBrush(connected
-            ? Color.FromRgb(92, 201, 132)
-            : Color.FromRgb(230, 185, 92));
-    }
-
-    public void SetHealingProviderStatus(bool connected, string message)
-    {
-        Apply(new NormalizedCombatEvent(
-            NormalizedEventKind.Connection, "HealingStats", DateTimeOffset.UtcNow, 0,
-            Status: connected ? "connected" : "disconnected"));
-        if (connected) _status.Text = message;
     }
 
     public void ResetEncounter()
     {
-        _encounter.Reset(DateTimeOffset.UtcNow);
-        _feed.Append(new NormalizedCombatEvent(
-            NormalizedEventKind.Reset, "GW2Citadel", DateTimeOffset.UtcNow, 0,
-            Status: "Encounter reset"));
-        _status.Text = $"Encounter cleared after {(int)_encounterTimeout.TotalMinutes} minutes without combat.";
-        _dirty = true;
-        RefreshRows();
+        _provider.Reset(DateTimeOffset.UtcNow);
+        Render(_provider.CreateSnapshot());
     }
 
     public void ClearRealTimeFeed()
     {
-        _feed.Clear();
-        _dirty = true;
-        RefreshRows();
-        _status.Text = "Real Time feed cleared.";
+        _provider.ClearRealTime();
+        Render(_provider.CreateSnapshot());
     }
 
-    private void RefreshRows()
+    public void Render(OwnedStatisticsSnapshot snapshot)
     {
-        EncounterSnapshot snapshot = _encounter.CreateSnapshot();
-        Replace(Combat, StatisticsProjection.Combat(snapshot));
-        Replace(Healing, StatisticsProjection.Healing(snapshot));
-        Replace(Boons, StatisticsProjection.Boons(snapshot));
-        Replace(Npcs, StatisticsProjection.Npcs(snapshot));
-        Replace(Siege, StatisticsProjection.Siege(snapshot));
-        Replace(RealTime, _feed.Snapshot().Select(x => new RealTimeRow(
+        ArgumentNullException.ThrowIfNull(snapshot);
+        Replace(Combat, _combatModule.Render(snapshot));
+        Replace(Healing, _healingModule.Render(snapshot));
+        Replace(Boons, _boonModule.Render(snapshot));
+        Replace(Npcs, StatisticsProjection.Npcs(snapshot.Encounter));
+        Replace(Siege, StatisticsProjection.Siege(snapshot.Encounter));
+        Replace(RealTime, snapshot.RealTime.Select(x => new RealTimeRow(
             x.Time.ToLocalTime().ToString("HH:mm:ss"), x.Source, x.Category,
             x.Actor, x.Target, x.Summary, x.Status)).ToArray());
+    }
+
+    private void OnSnapshotChanged(OwnedStatisticsSnapshot _)
+    {
+        Dispatcher.BeginInvoke((Action)(() => _dirty = true));
+    }
+
+    private void OnStatusChanged(OwnedProviderStatus status)
+    {
+        Dispatcher.BeginInvoke((Action)(() => RenderStatus(status)));
+    }
+
+    private void RenderStatus(OwnedProviderStatus status)
+    {
+        _status.Text = OwnedStatisticsProvider.StatusTextFor(status);
+        _status.Foreground = new SolidColorBrush(status switch
+        {
+            OwnedProviderStatus.Connected => Color.FromRgb(92, 201, 132),
+            OwnedProviderStatus.ProtocolMismatch => Color.FromRgb(217, 90, 90),
+            _ => Color.FromRgb(230, 185, 92)
+        });
     }
 
     private TabItem MakeTab<T>(

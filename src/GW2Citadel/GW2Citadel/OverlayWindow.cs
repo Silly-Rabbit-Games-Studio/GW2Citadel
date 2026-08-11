@@ -2,7 +2,6 @@ using System;
 using System.CodeDom.Compiler;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -12,7 +11,6 @@ using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Shapes;
-using System.Windows.Threading;
 using GW2Citadel.Core;
 using GW2Citadel.Map;
 using GW2Citadel.Statistics;
@@ -29,11 +27,7 @@ public class OverlayWindow : Window, IComponentConnector
 
 	private readonly MumbleLinkReader _mumble = new MumbleLinkReader();
 
-	private readonly ArcBridgeClient _bridge = new ArcBridgeClient();
-
-	private readonly HealingProviderClient _healingProvider = new HealingProviderClient();
-
-	private readonly CombatEventNormalizer _normalizer = new CombatEventNormalizer();
+	private readonly OwnedStatisticsProvider _statisticsProvider;
 
 	private readonly CancellationTokenSource _shutdown = new CancellationTokenSource();
 
@@ -53,8 +47,10 @@ public class OverlayWindow : Window, IComponentConnector
 
 	private Window[] Panels => new Window[2] { _map, _statistics };
 
-	public OverlayWindow()
+	public OverlayWindow(OwnedStatisticsProvider statisticsProvider)
 	{
+		ArgumentNullException.ThrowIfNull(statisticsProvider);
+		_statisticsProvider = statisticsProvider;
 		InitializeComponent();
 		base.Loaded += OnLoaded;
 		base.Closing += OnClosing;
@@ -64,41 +60,7 @@ public class OverlayWindow : Window, IComponentConnector
 	{
 		_settings = SettingsStore.LoadOrCreate();
 		_map = new MapOverlayWindow(24.0, 100.0, _settings.VisibleMarkers);
-		_statistics = new StatisticsWindow(340.0, 100.0, _settings.ColumnDetail);
-		_bridge.ConnectionChanged += delegate(bool connected, string message)
-		{
-			((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)(Action)delegate
-			{
-				_statistics.SetBridgeStatus(connected, message);
-			}, Array.Empty<object>());
-		};
-		_bridge.EventReceived += delegate(JsonElement message)
-		{
-			var records = _normalizer.NormalizeArc(message, DateTimeOffset.UtcNow);
-			((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)(Action)delegate
-			{
-				foreach (NormalizedCombatEvent record in records)
-					_statistics.Apply(record);
-			}, Array.Empty<object>());
-		};
-		_bridge.Start();
-		_healingProvider.ConnectionChanged += delegate(bool connected, string message)
-		{
-			((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)(Action)delegate
-			{
-				_statistics.SetHealingProviderStatus(connected, message);
-			}, Array.Empty<object>());
-		};
-		_healingProvider.EventReceived += delegate(JsonElement message)
-		{
-			var records = _normalizer.NormalizeHealing(message, DateTimeOffset.UtcNow);
-			((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)(Action)delegate
-			{
-				foreach (NormalizedCombatEvent record in records)
-					_statistics.Apply(record);
-			}, Array.Empty<object>());
-		};
-		_healingProvider.Start();
+		_statistics = new StatisticsWindow(_statisticsProvider, 340.0, 100.0, _settings.ColumnDetail);
 		_statistics.Select(StatisticsTab.Combat);
 		_statistics.Show();
 		try
@@ -131,7 +93,7 @@ public class OverlayWindow : Window, IComponentConnector
 				if (state.IsConnected &&
 					(previousMapId != state.MapId || previousCommander != state.IsCommander))
 				{
-					_statistics.Apply(new NormalizedCombatEvent(
+					_statisticsProvider.Apply(new NormalizedCombatEvent(
 						NormalizedEventKind.Context,
 						"MumbleLink",
 						DateTimeOffset.UtcNow,
@@ -413,8 +375,6 @@ public class OverlayWindow : Window, IComponentConnector
 			_map.StopVisibleMarkerMirror();
 		}
 		_mumble.Dispose();
-		_bridge.Dispose();
-		_healingProvider.Dispose();
 		if (_map != null)
 		{
 			Window[] panels = Panels;

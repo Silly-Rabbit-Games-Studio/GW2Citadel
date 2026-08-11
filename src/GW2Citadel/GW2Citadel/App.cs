@@ -2,6 +2,7 @@ using System;
 using System.CodeDom.Compiler;
 using System.Diagnostics;
 using System.Windows;
+using GW2Citadel.Core;
 using GW2Citadel.Updates;
 
 namespace GW2Citadel;
@@ -10,6 +11,7 @@ public class App : Application
 {
 	private bool _contentLoaded;
 	private UpdateApplicationLifetime? _updates;
+	private OwnedProviderSession? _combatSession;
 
 	protected override void OnStartup(StartupEventArgs e)
 	{
@@ -19,13 +21,21 @@ public class App : Application
 		{
 			_updates = null;
 			Shutdown();
+			return;
 		}
+
+		_combatSession = new OwnedProviderSession();
+		var overlay = new OverlayWindow(_combatSession.Statistics);
+		MainWindow = overlay;
+		overlay.Show();
+		_combatSession.Start();
 	}
 
 	protected override void OnExit(ExitEventArgs e)
 	{
 		try
 		{
+			_combatSession?.DisposeAsync().AsTask().GetAwaiter().GetResult();
 			_updates?.StopAndLaunchInstallerAsync().GetAwaiter().GetResult();
 		}
 		finally
@@ -41,7 +51,6 @@ public class App : Application
 		if (!_contentLoaded)
 		{
 			_contentLoaded = true;
-			base.StartupUri = new Uri("OverlayWindow.xaml", UriKind.Relative);
 			Uri resourceLocator = new Uri("/GW2Citadel;component/app.xaml", UriKind.Relative);
 			Application.LoadComponent(this, resourceLocator);
 		}
