@@ -11,15 +11,14 @@ public enum OwnedProviderStatus
     ProtocolMismatch
 }
 
-public sealed record OwnedStatisticsSnapshot(
-    EncounterSnapshot Encounter,
-    IReadOnlyList<RealTimeEntry> RealTime)
+public sealed record OwnedStatisticsSnapshot(EncounterSnapshot Encounter)
 {
     public IReadOnlyList<CombatStat> Combat => Encounter.Combat;
     public IReadOnlyList<HealingStat> Healing => Encounter.Healing;
     public IReadOnlyList<BoonStat> Boons => Encounter.Boons;
     public IReadOnlyList<NpcStat> Npcs => Encounter.Npcs;
     public IReadOnlyList<NpcStat> Siege => Encounter.Siege;
+    public IReadOnlyList<RealTimeEntry> RealTime => Encounter.RealTime;
 }
 
 /// <summary>
@@ -29,7 +28,6 @@ public sealed class OwnedStatisticsProvider
 {
     private readonly object _sync = new();
     private readonly EncounterState _encounter = new();
-    private readonly RealTimeFeed _realTime = new();
     private OwnedProviderStatus _status = OwnedProviderStatus.WaitingForExtension;
 
     public event Action<OwnedStatisticsSnapshot>? SnapshotChanged;
@@ -48,15 +46,7 @@ public sealed class OwnedStatisticsProvider
         OwnedStatisticsSnapshot snapshot;
         lock (_sync)
         {
-            if (record.Kind == NormalizedEventKind.Reset)
-            {
-                ResetCore(record.ReceivedAt);
-            }
-            else
-            {
-                _encounter.Apply(record);
-                _realTime.Append(record);
-            }
+            _encounter.Apply(record);
             snapshot = CreateSnapshotCore();
         }
         SnapshotChanged?.Invoke(snapshot);
@@ -78,7 +68,7 @@ public sealed class OwnedStatisticsProvider
         OwnedStatisticsSnapshot snapshot;
         lock (_sync)
         {
-            _realTime.Clear();
+            _encounter.ClearRealTime();
             snapshot = CreateSnapshotCore();
         }
         SnapshotChanged?.Invoke(snapshot);
@@ -117,9 +107,8 @@ public sealed class OwnedStatisticsProvider
     private void ResetCore(DateTimeOffset at)
     {
         _encounter.Reset(at);
-        _realTime.Clear();
     }
 
     private OwnedStatisticsSnapshot CreateSnapshotCore() =>
-        new(_encounter.CreateSnapshot(), _realTime.Snapshot());
+        new(_encounter.CreateSnapshot());
 }

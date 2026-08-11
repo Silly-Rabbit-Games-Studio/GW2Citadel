@@ -30,6 +30,7 @@ public sealed class EncounterStateTests
         Assert.Equal(100, Assert.Single(snapshot.Healing).Hps);
         Assert.Equal(50, Assert.Single(snapshot.Boons).Quickness);
         Assert.Equal(TimeSpan.FromSeconds(5), snapshot.Duration);
+        Assert.Equal(3, snapshot.RealTime.Count);
     }
 
     [Fact]
@@ -38,9 +39,19 @@ public sealed class EncounterStateTests
         var state = new EncounterState();
         var player = Actor(10, "Semimira", profession: 4, team: 1, self: true);
         var npc = Actor(20, "Veteran Wolf");
+        var siege = Actor(30, "Arrow Cart");
         state.Apply(Event(NormalizedEventKind.Damage, 1_000, player, npc, amount: 100));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_500, player, siege, amount: 25));
         state.Apply(Event(NormalizedEventKind.Healing, 2_000, player, player, amount: 50));
         state.Apply(Event(NormalizedEventKind.Boon, 2_000, player, player, skillName: "Might", duration: 1_000));
+
+        var populated = state.CreateSnapshot();
+        Assert.Single(populated.Combat);
+        Assert.Single(populated.Healing);
+        Assert.Single(populated.Boons);
+        Assert.Single(populated.Npcs);
+        Assert.Single(populated.Siege);
+        Assert.Equal(4, populated.RealTime.Count);
 
         state.Reset(ReceivedAt);
         var snapshot = state.CreateSnapshot();
@@ -50,6 +61,7 @@ public sealed class EncounterStateTests
         Assert.Empty(snapshot.Boons);
         Assert.Empty(snapshot.Npcs);
         Assert.Empty(snapshot.Siege);
+        Assert.Empty(snapshot.RealTime);
         Assert.Null(snapshot.StartedAt);
         Assert.Null(snapshot.LastActivityAt);
     }
@@ -69,6 +81,7 @@ public sealed class EncounterStateTests
         Assert.Empty(snapshot.Combat);
         Assert.Empty(snapshot.Healing);
         Assert.Empty(snapshot.Boons);
+        Assert.Empty(snapshot.RealTime);
         Assert.Null(snapshot.StartedAt);
         Assert.Null(snapshot.LastActivityAt);
     }

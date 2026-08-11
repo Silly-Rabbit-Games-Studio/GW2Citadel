@@ -38,3 +38,34 @@
 - Task 3 deliberately established that the documented arcDPS callback cannot identify healing. The healing view is correctly wired to the shared normalized-event pipeline, but the owned native extension does not fabricate live healing events. Live healing therefore remains unavailable unless a future documented source is added.
 - Verification is local and synthetic. Live Guild Wars 2/arcDPS receipt and visual WPF behavior remain later preview gates.
 - Existing project nullability warnings remain and do not fail the build; this task did not introduce or broaden the transport privacy surface.
+
+## Fix round 1: one encounter-owned real-time history
+
+### Finding and root cause
+
+- `OwnedStatisticsProvider` owned both an `EncounterState` and a separate mutable `RealTimeFeed`. Although snapshots were combined before rendering, real-time history was not produced by `EncounterState`, so the six views did not share one reset-owning state as required.
+
+### Red/green evidence
+
+- Added `EncounterStateTests` assertions that one directly-created `EncounterState` snapshot contains combat, healing, boon, NPC, siege, and real-time data and that both direct reset and reset events clear real-time history with the other five views.
+- Red command: `dotnet test tests\GW2Citadel.Tests\GW2Citadel.Tests.csproj --filter "EncounterStateTests|OwnedProviderIntegrationTests" --no-restore`.
+- Red output: build failed with four `CS1061` errors because `EncounterSnapshot` did not define `RealTime`.
+- Moved real-time append, snapshot, explicit clear, and reset clearing into `EncounterState`; `EncounterSnapshot.RealTime` now carries that history. `OwnedStatisticsProvider` owns only one mutable statistics field, its `EncounterState`, and `OwnedStatisticsSnapshot.RealTime` forwards the encounter snapshot data.
+- Green focused command: `dotnet test tests\GW2Citadel.Tests\GW2Citadel.Tests.csproj --filter "EncounterStateTests|OwnedProviderIntegrationTests" --no-restore`.
+- Green focused output: 14 passed, 0 failed, 0 skipped.
+
+### Exact final verification
+
+- Command: `dotnet test tests\GW2Citadel.Tests\GW2Citadel.Tests.csproj --filter "EncounterStateTests|OwnedProviderIntegrationTests|StatisticsProjectionTests" --no-restore`.
+  - Output: 16 passed, 0 failed, 0 skipped.
+- Command: `dotnet test tests\GW2Citadel.Tests\GW2Citadel.Tests.csproj --no-restore`.
+  - Output: 274 passed, 0 failed, 0 skipped.
+- Command: `git diff --check`.
+  - Output: exit code 0; no whitespace errors. Git emitted only existing line-ending conversion notices.
+
+### Fix-round self-review
+
+- Confirmed `OwnedStatisticsProvider` has no `RealTimeFeed` field and creates its complete view snapshot solely from `_encounter.CreateSnapshot()`.
+- Confirmed all event kinds except reset enter the encounter-owned real-time history exactly once; reset takes the encounter reset path and is not re-appended afterward.
+- Confirmed manual reset, automatic reset, transport reset, and real-time-only clear remain serialized under the provider lock.
+- No transport, nonce, ACL, frame-codec, payload, privacy, or native callback behavior changed in this fix round.

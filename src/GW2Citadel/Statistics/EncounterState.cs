@@ -21,6 +21,7 @@ public sealed class EncounterState
     private readonly Dictionary<ulong, (long Amount, string Skill)> _healing = new();
     private readonly Dictionary<(ulong Agent, string Boon), long> _boons = new();
     private readonly Dictionary<ulong, long> _npcDamage = new();
+    private readonly RealTimeFeed _realTime = new();
     private long? _firstProviderTime;
     private long? _lastProviderTime;
 
@@ -34,6 +35,8 @@ public sealed class EncounterState
             Reset(record.ReceivedAt);
             return;
         }
+
+        _realTime.Append(record);
 
         Register(record.Actor);
         Register(record.Target);
@@ -67,11 +70,14 @@ public sealed class EncounterState
         _healing.Clear();
         _boons.Clear();
         _npcDamage.Clear();
+        _realTime.Clear();
         _firstProviderTime = null;
         _lastProviderTime = null;
         StartedAt = null;
         LastActivityAt = null;
     }
+
+    public void ClearRealTime() => _realTime.Clear();
 
     public EncounterSnapshot CreateSnapshot()
     {
@@ -133,7 +139,10 @@ public sealed class EncounterState
             npcs.Where(x => x.Type == "WvW Siege").OrderByDescending(x => x.DamageTaken).ToArray(),
             StartedAt,
             LastActivityAt,
-            Duration);
+            Duration)
+        {
+            RealTime = _realTime.Snapshot()
+        };
     }
 
     private TimeSpan Duration =>

@@ -26,4 +26,7 @@ public sealed record EncounterSnapshot(
     IReadOnlyList<NpcStat> Siege,
     DateTimeOffset? StartedAt,
     DateTimeOffset? LastActivityAt,
-    TimeSpan Duration);
+    TimeSpan Duration)
+{
+    public IReadOnlyList<RealTimeEntry> RealTime { get; init; } = Array.Empty<RealTimeEntry>();
+}
