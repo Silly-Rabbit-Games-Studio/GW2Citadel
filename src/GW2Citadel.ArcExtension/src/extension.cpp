@@ -15,6 +15,9 @@ void CombatCallback(
     const char* skill_name,
     std::uint64_t,
     std::uint64_t) noexcept {
+#if defined(GW2CITADEL_EXTENSION_TESTING)
+    CitadelTestPause(ExtensionTestPausePoint::BeforeCallbackEntry);
+#endif
     auto callback = g_sink.EnterCallback();
 #if defined(GW2CITADEL_EXTENSION_TESTING)
     CitadelTestPause(ExtensionTestPausePoint::AfterCallbackEntry);

@@ -37,6 +37,14 @@ The build script uses `C:\.gw2citadel-build\arc-extension` as a short generated 
 - Final command: `powershell -ExecutionPolicy Bypass -File scripts\Build-ArcExtension.ps1 -Configuration Release`.
 - Final output: native lifecycle suite passed `1/1`; output DLL is AMD64 (`0x8664`); `dumpbin /exports` reports only `get_init_addr` and `get_release_addr`.
 
+## Fix round 3: timeout-path test cleanup
+
+- Test file: `src/GW2Citadel.ArcExtension/tests/extension_lifecycle_tests.cpp`.
+- Added `ReleaseAllPausesThenJoin`, which first releases every armed test gate and only then joins worker threads. All concurrent-harness timeout exits use this common cleanup.
+- Added delayed callback-entry coverage: it holds a callback before guard entry, intentionally times out waiting for a later gate, calls common cleanup, and proves the callback returns rather than leaving a join blocked.
+- Final command: `powershell -ExecutionPolicy Bypass -File scripts\Build-ArcExtension.ps1 -Configuration Release`.
+- Final output: native lifecycle suite passed `1/1`; output DLL is AMD64 (`0x8664`); `dumpbin /exports` reports only `get_init_addr` and `get_release_addr`.
+
 ## Fix round 2: rejected callback accounting and shutdown handshake
 
 - Test file: `src/GW2Citadel.ArcExtension/tests/extension_lifecycle_tests.cpp`.

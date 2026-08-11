@@ -9,6 +9,7 @@
 
 #if defined(GW2CITADEL_EXTENSION_TESTING)
 enum class ExtensionTestPausePoint {
+    BeforeCallbackEntry,
     BeforeTryPush,
     AfterProducerFlagClear,
     AfterCallbackEntry,
