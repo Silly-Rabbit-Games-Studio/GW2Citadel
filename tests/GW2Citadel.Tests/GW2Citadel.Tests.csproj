@@ -15,6 +15,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\GW2Citadel\GW2Citadel.csproj" />
+    <ProjectReference Include="..\..\src\GW2Citadel.Protocol\GW2Citadel.Protocol.csproj" />
   </ItemGroup>
   <ItemGroup>
     <None Update="Fixtures\MarkerMirror\*.ppm" CopyToOutputDirectory="PreserveNewest" />
