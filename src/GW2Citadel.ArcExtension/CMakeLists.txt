@@ -8,6 +8,7 @@ add_executable(extension_lifecycle_tests
     tests/extension_lifecycle_tests.cpp)
 target_compile_features(extension_lifecycle_tests PRIVATE cxx_std_20)
 target_include_directories(extension_lifecycle_tests PRIVATE include)
+target_compile_definitions(extension_lifecycle_tests PRIVATE GW2CITADEL_EXTENSION_TESTING=1)
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/extension.cpp")
     add_library(arcdps_gw2citadel SHARED src/extension.cpp)

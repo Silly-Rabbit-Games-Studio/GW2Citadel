@@ -27,3 +27,12 @@
 ## Build note
 
 The build script uses `C:\.gw2citadel-build\arc-extension` as a short generated build directory. This avoids the Windows/MSBuild path-length failure caused by a generated build directory inside the deeply nested worktree.
+
+## Fix round 1: release/callback drain
+
+- Test file: `src/GW2Citadel.ArcExtension/tests/extension_lifecycle_tests.cpp`.
+- Added deterministic concurrent lifecycle cases that pause a real combat callback (1) before `TryPush` and (2) after the producer flag is cleared. Each test starts a release concurrently, verifies that `Stop` has not completed while the callback gate remains closed, releases the callback, then verifies release completes.
+- Added an entry-to-exit `CallbackFlightGuard`. `Stop` closes callback admission, stops the queue, and waits for the atomic in-flight count to drain before `ReleaseExtension` can return.
+- Red evidence: `powershell -ExecutionPolicy Bypass -File scripts\Build-ArcExtension.ps1 -TestOnly` failed with `Release must wait for a callback paused before TryPush.` before the guard was added.
+- Final command: `powershell -ExecutionPolicy Bypass -File scripts\Build-ArcExtension.ps1 -Configuration Release`.
+- Final output: native lifecycle suite passed `1/1`; output DLL is AMD64 (`0x8664`); `dumpbin /exports` reports only `get_init_addr` and `get_release_addr`.

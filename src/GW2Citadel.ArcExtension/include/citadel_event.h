@@ -7,6 +7,16 @@
 
 #include "arcdps_extension.h"
 
+#if defined(GW2CITADEL_EXTENSION_TESTING)
+enum class ExtensionTestPausePoint {
+    BeforeTryPush,
+    AfterProducerFlagClear,
+};
+
+void CitadelTestPause(ExtensionTestPausePoint point) noexcept;
+void CitadelTestSignalReleaseStopCompleted() noexcept;
+#endif
+
 struct CitadelEvent {
     std::uint64_t time;
     std::uint64_t source;
@@ -18,8 +28,26 @@ struct CitadelEvent {
 
 class CitadelEventSink final {
 public:
+    class CallbackFlightGuard final {
+    public:
+        CallbackFlightGuard(const CallbackFlightGuard&) = delete;
+        CallbackFlightGuard& operator=(const CallbackFlightGuard&) = delete;
+        CallbackFlightGuard(CallbackFlightGuard&& other) noexcept;
+        CallbackFlightGuard& operator=(CallbackFlightGuard&& other) = delete;
+        ~CallbackFlightGuard();
+
+        explicit operator bool() const noexcept;
+
+    private:
+        friend class CitadelEventSink;
+        explicit CallbackFlightGuard(CitadelEventSink* sink) noexcept;
+
+        CitadelEventSink* sink_{nullptr};
+    };
+
     bool Start() noexcept;
     void Stop() noexcept;
+    CallbackFlightGuard EnterCallback() noexcept;
     bool AcceptCombat(const cbtevent& event) noexcept;
     bool AcceptAgent(const ag* agent, const char* skill_name) noexcept;
     std::size_t PendingCount() const noexcept;
@@ -29,10 +57,13 @@ private:
     static constexpr std::size_t kCapacity = 256;
 
     bool TryPush(const CitadelEvent& event) noexcept;
+    void ExitCallback() noexcept;
 
     std::array<CitadelEvent, kCapacity> queue_{};
     std::atomic<bool> running_{false};
+    std::atomic_flag callback_entry_lock_ = ATOMIC_FLAG_INIT;
     std::atomic_flag producer_lock_ = ATOMIC_FLAG_INIT;
+    std::atomic<std::uint32_t> callbacks_in_flight_{0};
     std::atomic<std::size_t> pending_{0};
     std::atomic<std::uint64_t> dropped_{0};
 };
