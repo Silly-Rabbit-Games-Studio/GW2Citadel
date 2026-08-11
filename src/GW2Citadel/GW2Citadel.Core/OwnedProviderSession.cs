@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using GW2Citadel.Statistics;
+using GW2Citadel.Updates;
 
 namespace GW2Citadel.Core;
 
@@ -13,6 +14,7 @@ public sealed class OwnedProviderSession : IAsyncDisposable
     private readonly CitadelCombatClient _client;
     private readonly OwnedStatisticsProvider _statistics;
     private readonly TimeSpan _retryDelay;
+    private readonly Func<CompatibilityDecision> _compatibilityDecision;
     private readonly bool _ownsClient;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly object _lifecycleLock = new();
@@ -20,7 +22,12 @@ public sealed class OwnedProviderSession : IAsyncDisposable
     private int _disposed;
 
     public OwnedProviderSession()
-        : this(new CitadelCombatClient(), new OwnedStatisticsProvider(), TimeSpan.FromSeconds(1), ownsClient: true)
+        : this(
+            new CitadelCombatClient(),
+            new OwnedStatisticsProvider(),
+            TimeSpan.FromSeconds(1),
+            DefaultCompatibilitySource(),
+            ownsClient: true)
     {
     }
 
@@ -28,16 +35,19 @@ public sealed class OwnedProviderSession : IAsyncDisposable
         CitadelCombatClient client,
         OwnedStatisticsProvider statistics,
         TimeSpan retryDelay,
+        Func<CompatibilityDecision> compatibilityDecision,
         bool ownsClient = true)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(statistics);
+        ArgumentNullException.ThrowIfNull(compatibilityDecision);
         if (retryDelay <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(retryDelay));
 
         _client = client;
         _statistics = statistics;
         _retryDelay = retryDelay;
+        _compatibilityDecision = compatibilityDecision;
         _ownsClient = ownsClient;
         _client.EventReceived += OnEventReceived;
         _client.ConnectionChanged += OnConnectionChanged;
@@ -45,12 +55,18 @@ public sealed class OwnedProviderSession : IAsyncDisposable
 
     public OwnedStatisticsProvider Statistics => _statistics;
 
-    public void Start()
+    public bool TryStart()
     {
         lock (_lifecycleLock)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (!CanRunCombat())
+            {
+                _statistics.SetStatus(OwnedProviderStatus.CompatibilityPending);
+                return false;
+            }
             _worker ??= RunAsync(_lifetime.Token);
+            return true;
         }
     }
 
@@ -82,11 +98,28 @@ public sealed class OwnedProviderSession : IAsyncDisposable
     {
         while (!token.IsCancellationRequested)
         {
+            if (!CanRunCombat())
+            {
+                _statistics.SetStatus(OwnedProviderStatus.CompatibilityPending);
+                break;
+            }
             CombatConnectResult result = await _client.ConnectOnceAsync(token).ConfigureAwait(false);
             if (result.Status == CombatConnectionStatus.Cancelled) break;
             _statistics.SetStatus(StatusFor(result.Status));
             await Task.Delay(_retryDelay, token).ConfigureAwait(false);
         }
+    }
+
+    private bool CanRunCombat()
+    {
+        try { return _compatibilityDecision().CanRunCombat; }
+        catch { return false; }
+    }
+
+    private static Func<CompatibilityDecision> DefaultCompatibilitySource()
+    {
+        CompatibilityStore store = CompatibilityStore.CreateDefault();
+        return () => store.LoadOrPending(0);
     }
 
     private void OnEventReceived(NormalizedCombatEvent record) => _statistics.Apply(record);

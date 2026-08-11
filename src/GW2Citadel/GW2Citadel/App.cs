@@ -28,7 +28,7 @@ public class App : Application
 		var overlay = new OverlayWindow(_combatSession.Statistics);
 		MainWindow = overlay;
 		overlay.Show();
-		_combatSession.Start();
+		_combatSession.TryStart();
 	}
 
 	protected override void OnExit(ExitEventArgs e)

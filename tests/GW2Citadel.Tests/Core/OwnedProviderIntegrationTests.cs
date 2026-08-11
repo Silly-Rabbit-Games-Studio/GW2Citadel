@@ -6,6 +6,7 @@ using GW2Citadel.Core;
 using GW2Citadel.Modules;
 using GW2Citadel.Protocol;
 using GW2Citadel.Statistics;
+using GW2Citadel.Updates;
 using Xunit;
 
 namespace GW2Citadel.Tests.Core;
@@ -62,7 +63,8 @@ public sealed class OwnedProviderIntegrationTests
         await using var client = new CitadelCombatClient(
             pipeName, noncePath, TimeSpan.FromMilliseconds(250));
         await using var session = new OwnedProviderSession(
-            client, provider, TimeSpan.FromSeconds(30), ownsClient: false);
+            client, provider, TimeSpan.FromSeconds(30),
+            () => CompatibleDecision(), ownsClient: false);
         var populated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reset = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -96,11 +98,53 @@ public sealed class OwnedProviderIntegrationTests
 
         try
         {
-            session.Start();
+            Assert.True(session.TryStart());
             await connected.Task.WaitAsync(TimeSpan.FromSeconds(2));
             Assert.Contains(OwnedProviderStatus.Connected, statuses);
             await reset.Task.WaitAsync(TimeSpan.FromSeconds(2));
             await server.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally
+        {
+            File.Delete(noncePath);
+        }
+    }
+
+    [Theory]
+    [InlineData(ComponentState.Pending)]
+    [InlineData(ComponentState.Blocked)]
+    public async Task PendingOrBlockedExtensionNeverConnectsCombatAndShowsExactStatus(ComponentState extensionState)
+    {
+        string noncePath = WriteNonce();
+        string pipeName = $"GW2Citadel.Combat.v2.compatibility.{Guid.NewGuid():N}";
+        var provider = new OwnedStatisticsProvider();
+        await using var client = new CitadelCombatClient(
+            pipeName, noncePath, TimeSpan.FromMilliseconds(100));
+        CompatibilityDecision decision = CompatibleDecision() with
+        {
+            Extension = CompatibleDecision().Extension with
+            {
+                State = extensionState,
+                Reason = "Compatibility evidence is unavailable.",
+                CanRun = false
+            }
+        };
+        await using var session = new OwnedProviderSession(
+            client, provider, TimeSpan.FromMilliseconds(50), () => decision, ownsClient: false);
+        await using var server = new NamedPipeServerStream(
+            pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Message, PipeOptions.Asynchronous);
+
+        try
+        {
+            Assert.False(session.TryStart());
+            Assert.Equal(OwnedProviderStatus.CompatibilityPending, provider.Status);
+            Assert.Equal("Compatibility pending", provider.StatusText);
+            await Assert.ThrowsAsync<TimeoutException>(
+                () => server.WaitForConnectionAsync().WaitAsync(TimeSpan.FromMilliseconds(250)));
+
+            Assert.True(decision.MumbleLink.CanRun);
+            Assert.True(decision.ApiCache.CanRun);
+            Assert.NotNull(session.Statistics);
         }
         finally
         {
@@ -140,6 +184,22 @@ public sealed class OwnedProviderIntegrationTests
         string path = Path.Combine(Path.GetTempPath(), $"gw2citadel-{Guid.NewGuid():N}.nonce");
         File.WriteAllBytes(path, Enumerable.Range(0, 32).Select(value => (byte)value).ToArray());
         return path;
+    }
+
+    private static CompatibilityDecision CompatibleDecision()
+    {
+        var checkedAt = new DateTimeOffset(2026, 8, 11, 12, 0, 0, TimeSpan.Zero);
+        ComponentDecision Compatible(string observed, string required) =>
+            new(ComponentState.Compatible, "Verified compatibility evidence.", observed, required, checkedAt, CanRun: true);
+        return new CompatibilityDecision(
+            Compatible("170001", "170001"),
+            Compatible("2026-08-11", "2026-08-11"),
+            Compatible("0.2.0-preview.13", "0.2.0-preview.13"),
+            Compatible("2", "2"),
+            Compatible("1", "1"),
+            Compatible("1", "1"),
+            Compatible("1", "1"),
+            Compatible("1", "1"));
     }
 
     private static async Task RunServerAsync(string pipeName, Func<NamedPipeServerStream, Task> session)

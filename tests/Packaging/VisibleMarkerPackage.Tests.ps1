@@ -75,6 +75,24 @@ function Set-TestCompatibilitySource {
     }
 }
 
+function New-TestPatcher2Decisions {
+    param(
+        [string]$GameBuild = '170001',
+        [switch]$Compatible
+    )
+
+    $decisions = New-GW2CitadelUnknownBuildDecisions -GameBuild $GameBuild
+    if ($Compatible) {
+        foreach ($name in @('gw2Build', 'officialArcDps', 'extension', 'companionProtocol', 'mumbleLink', 'apiCache', 'recognitionData', 'reportSchema')) {
+            $decisions[$name].state = 'Compatible'
+            $decisions[$name].reason = 'Verified compatibility evidence.'
+            $decisions[$name].requiredVersion = [string]$decisions[$name].observedVersion
+            $decisions[$name].canRun = $true
+        }
+    }
+    return $decisions
+}
+
 Describe 'Patcher 2 compatibility state and owned manifest' {
     It 'contains only the two owned files and never claims official arcDPS as an owned asset' {
         $manifest = Get-GW2CitadelVerifiedPatcher2Manifest -ManifestPath $patcher2ManifestPath -SignaturePath "$patcher2ManifestPath.sig" -PublicKeyPath $publicSigningKeyPath
@@ -114,18 +132,136 @@ Describe 'Patcher 2 compatibility state and owned manifest' {
         (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
     }
 
+    It 'rejects issue source and wrong-filename URLs for owned release assets' {
+        $invalidUrls = @(
+            'https://github.com/gameforgecollective/GW2Citadel/issues/1/GW2Citadel.exe',
+            'https://github.com/gameforgecollective/GW2Citadel/releases/download/test/source/GW2Citadel.exe',
+            'https://github.com/gameforgecollective/GW2Citadel/releases/download/test/not-the-client.exe'
+        )
+        foreach ($invalidUrl in $invalidUrls) {
+            $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+            $manifest.ownedAssets[0].downloadUrl = $invalidUrl
+
+            (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
+        }
+    }
+
+    It 'rejects changed owned targets and unsafe official-provider defaults' {
+        foreach ($assetName in @('GW2Citadel.exe', 'arcdps_gw2citadel.dll')) {
+            $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+            ($manifest.ownedAssets | Where-Object name -ceq $assetName).target = 'wrong\target.bin'
+            (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
+        }
+
+        $officialMutations = @(
+            @{ field = 'name'; value = 'arcdps.dll' },
+            @{ field = 'ownedByGW2Citadel'; value = $true },
+            @{ field = 'downloadUrl'; value = 'https://github.com/gameforgecollective/GW2Citadel/releases/download/test/d3d11.dll' },
+            @{ field = 'requiresUserConfirmation'; value = $false },
+            @{ field = 'requiresUserConfirmation'; value = 'true' }
+        )
+        foreach ($mutation in $officialMutations) {
+            $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+            $manifest.officialProvider.($mutation.field) = $mutation.value
+            (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
+        }
+
+        $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+        $manifest.published = 'false'
+        (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
+    }
+
+    It 'parses the exact signed byte snapshot even if the source path changes after reading' {
+        $caseRoot = Join-Path $TestDrive 'signed-byte-binding'
+        New-Item -ItemType Directory -Path $caseRoot | Out-Null
+        $manifestPath = Join-Path $caseRoot 'manifest.json'
+        $signaturePath = "$manifestPath.sig"
+        Copy-Item -LiteralPath $patcher2ManifestPath -Destination $manifestPath
+        Copy-Item -LiteralPath "$patcher2ManifestPath.sig" -Destination $signaturePath
+
+        $manifest = Get-GW2CitadelVerifiedPatcher2Manifest -ManifestPath $manifestPath -SignaturePath $signaturePath -PublicKeyPath $publicSigningKeyPath -AfterSnapshotAction {
+            Set-Content -LiteralPath $manifestPath -Value '{"repositoryOrigin":"https://example.invalid"}'
+        }
+
+        $manifest.repositoryOrigin | Should Be 'https://github.com/gameforgecollective/GW2Citadel'
+        (Get-Content -LiteralPath $manifestPath -Raw) | Should Match 'example.invalid'
+    }
+
     It 'does not erase a staged provider plan on a later empty check' {
         $statePath = Join-Path $TestDrive 'patcher2-state.json'
+        $decisions = New-TestPatcher2Decisions
         $providers = @(
             [pscustomobject]@{ name = 'official arcDPS'; stagedPath = 'stage\d3d11.dll'; sha256 = ('A' * 64) },
             [pscustomobject]@{ name = 'owned extension'; stagedPath = 'stage\arcdps_gw2citadel.dll'; sha256 = ('B' * 64) }
         )
 
-        Write-GW2CitadelPatcher2State -Path $statePath -Decisions @() -PendingProviders $providers | Out-Null
-        $second = Write-GW2CitadelPatcher2State -Path $statePath -Decisions @() -PendingProviders @()
+        Write-GW2CitadelPatcher2State -Path $statePath -Decisions $decisions -PendingProviders $providers | Out-Null
+        $second = Write-GW2CitadelPatcher2State -Path $statePath -Decisions $decisions -PendingProviders @()
 
         @($second.pending.providers).Count | Should Be 2
         @((Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json).pending.providers).Count | Should Be 2
+    }
+
+    It 'rejects zero or incomplete component decisions' {
+        $statePath = Join-Path $TestDrive 'incomplete-patcher2-state.json'
+        { Write-GW2CitadelPatcher2State -Path $statePath -Decisions @() } | Should Throw
+
+        $incomplete = New-TestPatcher2Decisions
+        $incomplete.Remove('reportSchema')
+        { Write-GW2CitadelPatcher2State -Path $statePath -Decisions $incomplete } | Should Throw
+        (Test-Path -LiteralPath $statePath) | Should Be $false
+    }
+
+    It 'rejects invalid state timestamp run flag and required decision strings' {
+        $mutations = @(
+            @{ field = 'state'; value = 'Unknown' },
+            @{ field = 'checkedAt'; value = 'not-a-time' },
+            @{ field = 'canRun'; value = 'false' },
+            @{ field = 'reason'; value = '' },
+            @{ field = 'observedVersion'; value = ' ' },
+            @{ field = 'requiredVersion'; value = '' }
+        )
+        foreach ($mutation in $mutations) {
+            $decisions = New-TestPatcher2Decisions
+            $decisions.extension[$mutation.field] = $mutation.value
+            $statePath = Join-Path $TestDrive ("invalid-$($mutation.field).json")
+
+            { Write-GW2CitadelPatcher2State -Path $statePath -Decisions $decisions } | Should Throw
+        }
+    }
+
+    It 'persists a new-build pending gate before failed manifest verification' {
+        $statePath = Join-Path $TestDrive 'pre-network-pending.json'
+        Write-GW2CitadelPatcher2State -Path $statePath -Decisions (New-TestPatcher2Decisions -GameBuild '170000' -Compatible) | Out-Null
+        Mock Get-GW2CitadelVerifiedManifest {
+            $duringCheck = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+            $duringCheck.gw2Build.observedVersion | Should Be '170001'
+            $duringCheck.extension.state | Should Be 'Pending'
+            throw 'simulated manifest failure'
+        }
+
+        { Invoke-GW2CitadelProductionUpdateCheck -CurrentVersion '0.2.0-preview.13' -ManifestPath 'fixture' -SignaturePath 'fixture.sig' -PublicKeyPath 'fixture.cer' -UpdaterRoot (Join-Path $TestDrive 'pre-network-updater') -GameBuild '170001' -CompatibilityStatePath $statePath } | Should Throw
+
+        $afterFailure = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+        @($afterFailure.PSObject.Properties.Name | Where-Object { $_ -in @('gw2Build', 'officialArcDps', 'extension', 'companionProtocol', 'mumbleLink', 'apiCache', 'recognitionData', 'reportSchema') }).Count | Should Be 8
+        $afterFailure.extension.state | Should Be 'Pending'
+        $afterFailure.extension.canRun | Should Be $false
+    }
+
+    It 'discards corrupt preserved providers rather than leaving a stale compatible build after failure' {
+        $statePath = Join-Path $TestDrive 'corrupt-provider-pre-network.json'
+        Write-GW2CitadelPatcher2State -Path $statePath -Decisions (New-TestPatcher2Decisions -GameBuild '170000' -Compatible) | Out-Null
+        $stale = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+        $stale.pending.providers = @([pscustomobject]@{ name = 'owned extension'; stagedPath = ''; sha256 = 'bad' })
+        $stale | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $statePath -Encoding UTF8
+        Mock Get-GW2CitadelVerifiedManifest { throw 'simulated manifest failure' }
+
+        { Invoke-GW2CitadelProductionUpdateCheck -CurrentVersion '0.2.0-preview.13' -ManifestPath 'fixture' -SignaturePath 'fixture.sig' -PublicKeyPath 'fixture.cer' -UpdaterRoot (Join-Path $TestDrive 'corrupt-provider-updater') -GameBuild '170001' -CompatibilityStatePath $statePath } | Should Throw
+
+        $afterFailure = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+        $afterFailure.gw2Build.observedVersion | Should Be '170001'
+        $afterFailure.extension.state | Should Be 'Pending'
+        @($afterFailure.pending.providers).Count | Should Be 0
     }
 
     It 'writes all eight decisions while keeping safe features available for an unknown build' {

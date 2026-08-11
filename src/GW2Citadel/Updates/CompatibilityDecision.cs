@@ -29,6 +29,12 @@ public sealed record CompatibilityDecision(
     ComponentDecision RecognitionData,
     ComponentDecision ReportSchema)
 {
+    public bool CanRunCombat =>
+        IsRunnable(Gw2Build) &&
+        IsRunnable(OfficialArcDps) &&
+        IsRunnable(Extension) &&
+        IsRunnable(CompanionProtocol);
+
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyDictionary<string, ComponentDecision> Components =>
         new Dictionary<string, ComponentDecision>(StringComparer.Ordinal)
@@ -68,4 +74,7 @@ public sealed record CompatibilityDecision(
             Safe("Signed recognition data remains usable independently of live combat.", "current signed recognition data"),
             Safe("Previously saved reports remain readable while live combat is paused.", "current report schema"));
     }
+
+    private static bool IsRunnable(ComponentDecision component) =>
+        component.State == ComponentState.Compatible && component.CanRun;
 }
