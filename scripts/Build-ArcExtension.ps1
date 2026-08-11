@@ -24,6 +24,9 @@ if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed.' }
 & $cmakePath --build $buildDirectory --config $Configuration --target extension_lifecycle_tests --clean-first
 if ($LASTEXITCODE -ne 0) { throw 'Native lifecycle test build failed.' }
 
+& $cmakePath --build $buildDirectory --config $Configuration --target event_converter_tests
+if ($LASTEXITCODE -ne 0) { throw 'Native event converter test build failed.' }
+
 & $ctestPath --test-dir $buildDirectory -C $Configuration --output-on-failure
 if ($LASTEXITCODE -ne 0) { throw 'Native lifecycle tests failed.' }
 

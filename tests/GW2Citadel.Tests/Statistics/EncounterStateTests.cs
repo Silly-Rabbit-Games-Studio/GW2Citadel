@@ -54,6 +54,25 @@ public sealed class EncounterStateTests
         Assert.Null(snapshot.LastActivityAt);
     }
 
+    [Fact]
+    public void ResetEventUsesTheSharedEncounterResetPath()
+    {
+        var state = new EncounterState();
+        var player = Actor(10, "Semimira", profession: 4, team: 1, self: true);
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, player, Actor(20, "Wolf"), amount: 100));
+        state.Apply(Event(NormalizedEventKind.Healing, 2_000, player, player, amount: 50));
+        state.Apply(Event(NormalizedEventKind.Boon, 2_000, player, player, skillName: "Might", duration: 1_000));
+
+        state.Apply(Event(NormalizedEventKind.Reset, 3_000, actor: null));
+
+        var snapshot = state.CreateSnapshot();
+        Assert.Empty(snapshot.Combat);
+        Assert.Empty(snapshot.Healing);
+        Assert.Empty(snapshot.Boons);
+        Assert.Null(snapshot.StartedAt);
+        Assert.Null(snapshot.LastActivityAt);
+    }
+
     [Theory]
     [InlineData("Area")]
     [InlineData("0")]

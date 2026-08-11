@@ -38,4 +38,5 @@ public sealed record NormalizedCombatEvent(
     string SkillName = "",
     long Amount = 0,
     long DurationMilliseconds = 0,
+    byte StateChange = 0,
     string Status = "");

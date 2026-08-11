@@ -11,7 +11,7 @@ std::uint32_t g_imgui_version = 0;
 void CombatCallback(
     cbtevent* event,
     ag* source,
-    ag*,
+    ag* target,
     const char* skill_name,
     std::uint64_t,
     std::uint64_t) noexcept {
@@ -25,11 +25,11 @@ void CombatCallback(
     if (!callback) return;
 
     if (event != nullptr) {
-        (void)g_sink.AcceptCombat(*event);
+        (void)g_sink.AcceptCombat(*event, source, target, skill_name);
         return;
     }
 
-    (void)g_sink.AcceptAgent(source, skill_name);
+    (void)g_sink.AcceptAgent(source, target);
 }
 
 arcdps_exports* InitializeExtension() noexcept {
@@ -128,7 +128,11 @@ CitadelEventSink::CallbackFlightGuard CitadelEventSink::EnterCallback() noexcept
     return CallbackFlightGuard(this, true);
 }
 
-bool CitadelEventSink::AcceptCombat(const cbtevent& event) noexcept {
+bool CitadelEventSink::AcceptCombat(
+    const cbtevent& event,
+    const ag* source,
+    const ag* target,
+    const char* skill_name) noexcept {
     if (!running_.load(std::memory_order_acquire)) {
         return false;
     }
@@ -136,29 +140,17 @@ bool CitadelEventSink::AcceptCombat(const cbtevent& event) noexcept {
 #if defined(GW2CITADEL_EXTENSION_TESTING)
     CitadelTestPause(ExtensionTestPausePoint::BeforeTryPush);
 #endif
-    return TryPush(CitadelEvent{
-        event.time,
-        event.src_agent,
-        event.dst_agent,
-        event.skillid,
-        event.value,
-        event.is_statechange,
-    });
+    const auto converted = Convert(event, source, target, skill_name);
+    return converted.has_value() && TryPush(*converted);
 }
 
-bool CitadelEventSink::AcceptAgent(const ag* agent, const char*) noexcept {
-    if (agent == nullptr || !running_.load(std::memory_order_acquire)) {
+bool CitadelEventSink::AcceptAgent(const ag* source, const ag* target) noexcept {
+    if (!running_.load(std::memory_order_acquire)) {
         return false;
     }
 
-    return TryPush(CitadelEvent{
-        0,
-        static_cast<std::uint64_t>(agent->id),
-        0,
-        0,
-        0,
-        0,
-    });
+    const auto converted = ConvertAgent(source, target);
+    return converted.has_value() && TryPush(*converted);
 }
 
 std::size_t CitadelEventSink::PendingCount() const noexcept {

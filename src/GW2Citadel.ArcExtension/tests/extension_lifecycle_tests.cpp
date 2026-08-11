@@ -123,6 +123,7 @@ cbtevent FakeCombatEvent() {
     cbtevent event{};
     event.time = 42;
     event.skillid = 1234;
+    event.value = 1;
     return event;
 }
 

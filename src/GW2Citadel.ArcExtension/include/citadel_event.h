@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "arcdps_extension.h"
+#include "event_converter.h"
 
 #if defined(GW2CITADEL_EXTENSION_TESTING)
 enum class ExtensionTestPausePoint {
@@ -22,14 +23,7 @@ void CitadelTestSignalShutdownEntered() noexcept;
 void CitadelTestSignalReleaseStopCompleted() noexcept;
 #endif
 
-struct CitadelEvent {
-    std::uint64_t time;
-    std::uint64_t source;
-    std::uint64_t target;
-    std::uint32_t skill_id;
-    std::int32_t value;
-    std::uint8_t state_change;
-};
+using CitadelEvent = ConvertedEvent;
 
 class CitadelEventSink final {
 public:
@@ -54,8 +48,12 @@ public:
     bool Start() noexcept;
     void Stop() noexcept;
     CallbackFlightGuard EnterCallback() noexcept;
-    bool AcceptCombat(const cbtevent& event) noexcept;
-    bool AcceptAgent(const ag* agent, const char* skill_name) noexcept;
+    bool AcceptCombat(
+        const cbtevent& event,
+        const ag* source = nullptr,
+        const ag* target = nullptr,
+        const char* skill_name = nullptr) noexcept;
+    bool AcceptAgent(const ag* source, const ag* target = nullptr) noexcept;
     std::size_t PendingCount() const noexcept;
     std::uint64_t DroppedCount() const noexcept;
 

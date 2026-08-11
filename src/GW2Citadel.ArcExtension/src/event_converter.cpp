@@ -1,0 +1,139 @@
+#include "event_converter.h"
+
+#include <algorithm>
+#include <string_view>
+
+namespace {
+
+template <std::size_t Size>
+void CopyText(std::array<char, Size>& destination, const char* source) noexcept {
+    if (source == nullptr || Size == 0) return;
+    const std::string_view value(source);
+    const std::size_t length = std::min(value.size(), Size - 1);
+    std::copy_n(value.begin(), length, destination.begin());
+    destination[length] = '\0';
+}
+
+ActorEvidence MakeActor(
+    std::uint64_t agent,
+    std::uint16_t instance,
+    std::uint16_t master_instance,
+    const ag* metadata) noexcept {
+    ActorEvidence result{};
+    result.agent = agent;
+    result.instance = instance;
+    result.master_instance = master_instance;
+    if (metadata == nullptr) return result;
+    result.profession = metadata->prof;
+    result.elite = metadata->elite;
+    result.team = metadata->team;
+    result.self = metadata->self != 0;
+    CopyText(result.name, metadata->name);
+    return result;
+}
+
+ConvertedEvent MakeBase(
+    const cbtevent& event,
+    const ag* source,
+    const ag* target,
+    const char* skill_name) noexcept {
+    ConvertedEvent result{};
+    result.source = MakeActor(
+        event.src_agent,
+        event.src_instid,
+        event.src_master_instid,
+        source);
+    result.target = MakeActor(
+        event.dst_agent,
+        event.dst_instid,
+        event.dst_master_instid,
+        target);
+    result.skill_id = event.skillid;
+    result.state_change = event.is_statechange;
+    result.provider_time = event.time;
+    CopyText(result.skill_name, skill_name);
+    return result;
+}
+
+std::optional<ConvertedEvent> ConvertCombat(
+    const cbtevent& event,
+    const ag* source,
+    const ag* target,
+    const char* skill_name) noexcept {
+    if (event.is_activation != 0) return std::nullopt;
+
+    const std::int64_t raw_amount = event.buff != 0 ? event.buff_dmg : event.value;
+    if (raw_amount == 0) return std::nullopt;
+
+    ConvertedEvent result = MakeBase(event, source, target, skill_name);
+    result.barrier_damage = event.overstack_value;
+    if (raw_amount < 0) {
+        result.kind = ConvertedEventKind::Healing;
+        result.amount = -raw_amount;
+    } else {
+        result.kind = ConvertedEventKind::Damage;
+        result.amount = raw_amount;
+    }
+    return result;
+}
+
+std::optional<ConvertedEvent> ConvertBoon(
+    const cbtevent& event,
+    const ag* source,
+    const ag* target,
+    const char* skill_name) noexcept {
+    if (event.value <= 0 || event.dst_agent == 0) return std::nullopt;
+    ConvertedEvent result = MakeBase(event, source, target, skill_name);
+    result.kind = ConvertedEventKind::Boon;
+    result.duration_milliseconds = event.value;
+    return result;
+}
+
+ConvertedEvent MakeContext(
+    ContextKind context,
+    const cbtevent& event,
+    const ag* source,
+    const ag* target) noexcept {
+    ConvertedEvent result = MakeBase(event, source, target, nullptr);
+    result.kind = ConvertedEventKind::Context;
+    result.context = context;
+    return result;
+}
+
+} // namespace
+
+std::optional<ConvertedEvent> Convert(
+    const cbtevent& event,
+    const ag* source,
+    const ag* target,
+    const char* skill_name) noexcept {
+    switch (event.is_statechange) {
+    case CBTS_COMBAT:
+        return ConvertCombat(event, source, target, skill_name);
+    case CBTS_ENTERCOMBAT:
+        return MakeContext(ContextKind::EnterCombat, event, source, target);
+    case CBTS_EXITCOMBAT:
+        return MakeContext(ContextKind::ExitCombat, event, source, target);
+    case CBTS_BUFFAPPLY:
+        return ConvertBoon(event, source, target, skill_name);
+    default:
+        return std::nullopt;
+    }
+}
+
+std::optional<ConvertedEvent> ConvertAgent(const ag* source, const ag* target) noexcept {
+    if (source == nullptr || source->id == 0) return std::nullopt;
+
+    ConvertedEvent result{};
+    result.kind = ConvertedEventKind::Agent;
+    result.source.agent = static_cast<std::uint64_t>(source->id);
+    result.source.team = source->team;
+    CopyText(result.source.name, source->name);
+    if (target != nullptr) {
+        result.source.instance = static_cast<std::uint16_t>(target->id);
+        result.source.profession = target->prof;
+        result.source.elite = target->elite;
+        result.source.self = target->self != 0;
+    }
+    return result;
+}

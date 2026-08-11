@@ -29,6 +29,12 @@ public sealed class EncounterState
 
     public void Apply(NormalizedCombatEvent record)
     {
+        if (record.Kind == NormalizedEventKind.Reset)
+        {
+            Reset(record.ReceivedAt);
+            return;
+        }
+
         Register(record.Actor);
         Register(record.Target);
 
