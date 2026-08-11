@@ -1,0 +1,22 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(GW2CitadelArcExtension LANGUAGES CXX)
+
+enable_testing()
+
+add_executable(extension_lifecycle_tests
+    tests/extension_lifecycle_tests.cpp)
+target_compile_features(extension_lifecycle_tests PRIVATE cxx_std_20)
+target_include_directories(extension_lifecycle_tests PRIVATE include)
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/extension.cpp")
+    add_library(arcdps_gw2citadel SHARED src/extension.cpp)
+    target_compile_features(arcdps_gw2citadel PRIVATE cxx_std_20)
+    target_include_directories(arcdps_gw2citadel PUBLIC include)
+    set_target_properties(arcdps_gw2citadel PROPERTIES
+        OUTPUT_NAME "arcdps_gw2citadel"
+        CXX_EXTENSIONS OFF)
+    target_sources(extension_lifecycle_tests PRIVATE src/extension.cpp)
+endif()
+
+add_test(NAME extension_lifecycle_tests COMMAND extension_lifecycle_tests)

@@ -1,0 +1,148 @@
+#include "arcdps_extension.h"
+#include "citadel_event.h"
+
+namespace {
+
+constexpr std::uint32_t kCitadelSignature = 0xC17ADE12u;
+
+CitadelEventSink g_sink;
+std::uint32_t g_imgui_version = 0;
+
+void CombatCallback(
+    cbtevent* event,
+    ag* source,
+    ag*,
+    const char* skill_name,
+    std::uint64_t,
+    std::uint64_t) noexcept {
+    if (event != nullptr) {
+        (void)g_sink.AcceptCombat(*event);
+        return;
+    }
+
+    (void)g_sink.AcceptAgent(source, skill_name);
+}
+
+arcdps_exports* InitializeExtension() noexcept {
+    g_sink.Start();
+
+    static arcdps_exports exports{
+        sizeof(arcdps_exports),
+        kCitadelSignature,
+        0,
+        "GW2Citadel",
+        "0.1.0",
+        nullptr,
+        reinterpret_cast<void*>(&CombatCallback),
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+    };
+    exports.imguivers = g_imgui_version;
+    return &exports;
+}
+
+void ReleaseExtension() noexcept {
+    g_sink.Stop();
+}
+
+} // namespace
+
+bool CitadelEventSink::Start() noexcept {
+    bool expected = false;
+    if (!running_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        return true;
+    }
+
+    pending_.store(0, std::memory_order_release);
+    dropped_.store(0, std::memory_order_release);
+    return true;
+}
+
+void CitadelEventSink::Stop() noexcept {
+    running_.store(false, std::memory_order_release);
+    while (producer_lock_.test_and_set(std::memory_order_acquire)) {
+    }
+    pending_.store(0, std::memory_order_release);
+    producer_lock_.clear(std::memory_order_release);
+}
+
+bool CitadelEventSink::AcceptCombat(const cbtevent& event) noexcept {
+    if (!running_.load(std::memory_order_acquire)) {
+        return false;
+    }
+
+    return TryPush(CitadelEvent{
+        event.time,
+        event.src_agent,
+        event.dst_agent,
+        event.skillid,
+        event.value,
+        event.is_statechange,
+    });
+}
+
+bool CitadelEventSink::AcceptAgent(const ag* agent, const char*) noexcept {
+    if (agent == nullptr || !running_.load(std::memory_order_acquire)) {
+        return false;
+    }
+
+    return TryPush(CitadelEvent{
+        0,
+        static_cast<std::uint64_t>(agent->id),
+        0,
+        0,
+        0,
+        0,
+    });
+}
+
+std::size_t CitadelEventSink::PendingCount() const noexcept {
+    return pending_.load(std::memory_order_acquire);
+}
+
+std::uint64_t CitadelEventSink::DroppedCount() const noexcept {
+    return dropped_.load(std::memory_order_acquire);
+}
+
+bool CitadelEventSink::TryPush(const CitadelEvent& event) noexcept {
+    if (producer_lock_.test_and_set(std::memory_order_acquire)) {
+        dropped_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+
+    if (!running_.load(std::memory_order_acquire)) {
+        producer_lock_.clear(std::memory_order_release);
+        return false;
+    }
+
+    const std::size_t index = pending_.load(std::memory_order_relaxed);
+    if (index >= kCapacity) {
+        dropped_.fetch_add(1, std::memory_order_relaxed);
+        producer_lock_.clear(std::memory_order_release);
+        return false;
+    }
+
+    queue_[index] = event;
+    pending_.store(index + 1, std::memory_order_release);
+    producer_lock_.clear(std::memory_order_release);
+    return true;
+}
+
+extern "C" void* get_init_addr(
+    char*,
+    void*,
+    void*,
+    void*,
+    void*,
+    void*,
+    const std::uint32_t imgui_version) {
+    g_imgui_version = imgui_version;
+    return reinterpret_cast<void*>(&InitializeExtension);
+}
+
+extern "C" void* get_release_addr(std::uint32_t) {
+    return reinterpret_cast<void*>(&ReleaseExtension);
+}

@@ -9,4 +9,8 @@ Projects being evaluated for optional interoperability:
 - GW2 ArcDPS Boon Table by knoxfighter — MIT
 - arcDPS by deltaconnected — separately distributed; no redistribution assumed
 
+## arcDPS extension ABI declarations
+
+GW2Citadel.ArcExtension contains original lifecycle and queueing code. Its ABI-only type and function declarations were derived from the public arcDPS API and EVTC documentation, retrieved 2026-08-11: https://www.deltaconnected.com/arcdps/api/README.txt and https://www.deltaconnected.com/arcdps/evtc/README.txt. No arcDPS implementation code, binary, or other third-party extension code is included or redistributed.
+
 Adding code or assets from any project requires an entry here with copyright, license, source URL, modifications, and distribution terms.
