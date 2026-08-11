@@ -116,7 +116,7 @@ void AppendActor(std::vector<std::uint8_t>& output, const ActorEvidence& actor) 
     AppendUInt16(output, actor.master_instance);
     output.push_back(actor.self ? 1 : 0);
     AppendString(output, actor.name);
-    AppendString(output, actor.account_name);
+    AppendUInt16(output, 0);
 }
 
 std::vector<std::uint8_t> SerializeEvent(const CitadelEvent& event) {
@@ -253,6 +253,9 @@ struct CitadelPipeServer::Impl final {
     std::atomic<HANDLE> active_pipe{INVALID_HANDLE_VALUE};
     std::thread worker;
     std::mutex lifecycle_mutex;
+    std::mutex connect_mutex;
+    std::condition_variable connect_changed;
+    bool connect_pending{false};
     mutable std::mutex queue_mutex;
     std::condition_variable queue_changed;
     std::array<CitadelEvent, kQueueCapacity> queue{};
@@ -388,19 +391,46 @@ struct CitadelPipeServer::Impl final {
             overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             BOOL connected_now = FALSE;
             if (overlapped.hEvent != nullptr) {
-                connected_now = ConnectNamedPipe(pipe, &overlapped);
-                DWORD error = connected_now ? ERROR_SUCCESS : GetLastError();
-                if (!connected_now && error == ERROR_PIPE_CONNECTED) {
-                    connected_now = TRUE;
-                } else if (!connected_now && error == ERROR_IO_PENDING) {
-                    while (running.load(std::memory_order_acquire)) {
+                bool pending = false;
+                {
+                    std::lock_guard connect_lock(connect_mutex);
+                    if (running.load(std::memory_order_acquire)) {
+                        connected_now = ConnectNamedPipe(pipe, &overlapped);
+                        const DWORD error = connected_now ? ERROR_SUCCESS : GetLastError();
+                        if (!connected_now && error == ERROR_PIPE_CONNECTED) {
+                            connected_now = TRUE;
+                        } else if (!connected_now && error == ERROR_IO_PENDING) {
+                            connect_pending = true;
+                            pending = true;
+                        }
+                    }
+                }
+                if (pending) {
+#if defined(GW2CITADEL_PIPE_TESTING)
+                    CitadelPipeTestPause(PipeServerTestPausePoint::ConnectPending);
+#endif
+                    for (;;) {
                         const DWORD wait = WaitForSingleObject(overlapped.hEvent, 50);
-                        if (wait == WAIT_TIMEOUT) continue;
+                        if (wait == WAIT_TIMEOUT && running.load(std::memory_order_acquire)) continue;
+                        if (wait == WAIT_TIMEOUT) {
+                            CancelIoEx(pipe, &overlapped);
+                            WaitForSingleObject(overlapped.hEvent, INFINITE);
+                        }
                         DWORD transferred = 0;
-                        connected_now = wait == WAIT_OBJECT_0 &&
-                            GetOverlappedResult(pipe, &overlapped, &transferred, FALSE);
+                        connected_now = GetOverlappedResult(
+                            pipe, &overlapped, &transferred, TRUE);
                         break;
                     }
+                    {
+                        std::lock_guard connect_lock(connect_mutex);
+                        connect_pending = false;
+                    }
+                    connect_changed.notify_all();
+#if defined(GW2CITADEL_PIPE_TESTING)
+                    if (!running.load(std::memory_order_acquire)) {
+                        CitadelPipeTestPause(PipeServerTestPausePoint::AfterConnectCancellationCompleted);
+                    }
+#endif
                 }
                 CloseHandle(overlapped.hEvent);
             }
@@ -477,6 +507,11 @@ void CitadelPipeServer::Stop() noexcept {
     const bool was_connected = impl_->connected.exchange(false, std::memory_order_acq_rel);
     impl_->running.store(false, std::memory_order_release);
     impl_->queue_changed.notify_all();
+    if (pipe != INVALID_HANDLE_VALUE) {
+        std::unique_lock connect_lock(impl_->connect_mutex);
+        CancelIoEx(pipe, nullptr);
+        impl_->connect_changed.wait(connect_lock, [this] { return !impl_->connect_pending; });
+    }
     impl_->CloseBeforeJoin(pipe, was_connected);
     if (impl_->worker.joinable()) impl_->worker.join();
     impl_->connected.store(false, std::memory_order_release);
@@ -485,9 +520,11 @@ void CitadelPipeServer::Stop() noexcept {
 }
 
 bool CitadelPipeServer::Enqueue(const CitadelEvent& event) noexcept {
-    if (!impl_->running.load(std::memory_order_acquire)) return false;
+    if (!impl_->running.load(std::memory_order_acquire) ||
+        !impl_->connected.load(std::memory_order_acquire)) return false;
     std::unique_lock lock(impl_->queue_mutex, std::try_to_lock);
     if (!lock.owns_lock() || !impl_->running.load(std::memory_order_acquire) ||
+        !impl_->connected.load(std::memory_order_acquire) ||
         impl_->count == impl_->queue.size()) return false;
     impl_->queue[impl_->tail] = event;
     impl_->tail = (impl_->tail + 1) % impl_->queue.size();
@@ -504,3 +541,8 @@ std::size_t CitadelPipeServer::PendingCount() const noexcept {
 
 const std::wstring& CitadelPipeServer::PipeName() const noexcept { return impl_->pipe_name; }
 const std::wstring& CitadelPipeServer::NoncePath() const noexcept { return impl_->nonce_path; }
+#if defined(GW2CITADEL_PIPE_TESTING)
+bool CitadelPipeServer::ConnectedForTest() const noexcept {
+    return impl_->connected.load(std::memory_order_acquire);
+}
+#endif

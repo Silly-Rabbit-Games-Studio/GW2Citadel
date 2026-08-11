@@ -7,6 +7,16 @@
 
 #include "citadel_event.h"
 
+#if defined(GW2CITADEL_PIPE_TESTING)
+enum class PipeServerTestPausePoint {
+    ConnectPending,
+    AfterConnectCancellationCompleted,
+    Count,
+};
+
+void CitadelPipeTestPause(PipeServerTestPausePoint point) noexcept;
+#endif
+
 enum class CombatPipeMessageKind : std::uint8_t {
     Hello = 1,
     Agent = 2,
@@ -33,6 +43,9 @@ public:
 
     const std::wstring& PipeName() const noexcept;
     const std::wstring& NoncePath() const noexcept;
+#if defined(GW2CITADEL_PIPE_TESTING)
+    bool ConnectedForTest() const noexcept;
+#endif
 
 private:
     struct Impl;

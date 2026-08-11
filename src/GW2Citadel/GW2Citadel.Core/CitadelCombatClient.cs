@@ -37,6 +37,7 @@ public sealed class CitadelCombatClient : IAsyncDisposable
     private readonly SemaphoreSlim _connectGate = new(1, 1);
     private readonly object _lifecycleLock = new();
     private readonly object _pipeLock = new();
+    private readonly object _publicationLock = new();
     private readonly string _pipeName;
     private readonly string _noncePath;
     private readonly TimeSpan _connectTimeout;
@@ -86,7 +87,7 @@ public sealed class CitadelCombatClient : IAsyncDisposable
                 : CancellationTokenSource.CreateLinkedTokenSource(token, _lifetime.Token);
         }
         if (linked is null)
-            return Complete(CombatConnectionStatus.Cancelled, "Combat connection cancelled");
+            return new(CombatConnectionStatus.Cancelled, "Combat connection cancelled");
 
         using (linked)
         {
@@ -222,7 +223,27 @@ public sealed class CitadelCombatClient : IAsyncDisposable
         }
         catch (OperationCanceledException) when (linked.IsCancellationRequested)
         {
-            return Complete(CombatConnectionStatus.Cancelled, "Combat connection cancelled", extensionVersion);
+            return Complete(
+                CombatConnectionStatus.Cancelled,
+                "Combat connection cancelled",
+                extensionVersion,
+                publishConnection: gateHeld);
+        }
+        catch (ObjectDisposedException)
+        {
+            return Complete(
+                CombatConnectionStatus.Cancelled,
+                "Combat connection cancelled",
+                extensionVersion,
+                publishConnection: gateHeld);
+        }
+        catch (IOException) when (linked.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
+        {
+            return Complete(
+                CombatConnectionStatus.Cancelled,
+                "Combat connection cancelled",
+                extensionVersion,
+                publishConnection: gateHeld);
         }
         catch (IOException)
         {
@@ -245,7 +266,11 @@ public sealed class CitadelCombatClient : IAsyncDisposable
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             _lifetime.Cancel();
         }
-        lock (_pipeLock) _activePipe?.Dispose();
+        lock (_pipeLock)
+        {
+            try { _activePipe?.Dispose(); }
+            catch (ObjectDisposedException) { }
+        }
 
         await _connectGate.WaitAsync().ConfigureAwait(false);
         _connectGate.Release();
@@ -255,23 +280,35 @@ public sealed class CitadelCombatClient : IAsyncDisposable
     private CombatConnectResult Complete(
         CombatConnectionStatus status,
         string message,
-        string version = "")
+        string version = "",
+        bool publishConnection = true)
     {
-        if (status != CombatConnectionStatus.Connected) PublishConnection(false, message);
+        if (publishConnection && status != CombatConnectionStatus.Connected)
+            PublishConnection(false, message);
         return new(status, message, version);
     }
 
     private void PublishConnection(bool connected, string message)
     {
-        if (Volatile.Read(ref _disposed) != 0 || _publishedConnectionState == connected) return;
-        _publishedConnectionState = connected;
-        InvokeSafely(ConnectionChanged, handler => handler(connected, message));
+        Action<bool, string>? handlers;
+        lock (_publicationLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || _publishedConnectionState == connected) return;
+            _publishedConnectionState = connected;
+            handlers = ConnectionChanged;
+        }
+        InvokeSafely(handlers, handler => handler(connected, message));
     }
 
     private void PublishEvent(NormalizedCombatEvent value)
     {
-        if (Volatile.Read(ref _disposed) != 0) return;
-        InvokeSafely(EventReceived, handler => handler(value));
+        Action<NormalizedCombatEvent>? handlers;
+        lock (_publicationLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            handlers = EventReceived;
+        }
+        InvokeSafely(handlers, handler => handler(value));
     }
 
     private static void InvokeSafely<T>(T? handlers, Action<T> invoke) where T : Delegate

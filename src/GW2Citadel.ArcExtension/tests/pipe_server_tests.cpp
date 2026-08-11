@@ -5,10 +5,13 @@
 #include <sddl.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -18,6 +21,57 @@
 namespace {
 
 using namespace std::chrono_literals;
+
+class PipePauseController final {
+public:
+    void Reset() noexcept {
+        std::lock_guard lock(mutex_);
+        for (Gate& gate : gates_) gate = Gate{};
+    }
+
+    void Arm(PipeServerTestPausePoint point) noexcept {
+        std::lock_guard lock(mutex_);
+        Gate& gate = GateFor(point);
+        gate = Gate{true, false, false};
+    }
+
+    void Pause(PipeServerTestPausePoint point) noexcept {
+        std::unique_lock lock(mutex_);
+        Gate& gate = GateFor(point);
+        if (!gate.armed) return;
+        gate.reached = true;
+        changed_.notify_all();
+        changed_.wait(lock, [&gate] { return gate.released; });
+    }
+
+    bool Wait(PipeServerTestPausePoint point) noexcept {
+        std::unique_lock lock(mutex_);
+        return changed_.wait_for(lock, 2s, [&] { return GateFor(point).reached; });
+    }
+
+    void Release(PipeServerTestPausePoint point) noexcept {
+        std::lock_guard lock(mutex_);
+        GateFor(point).released = true;
+        changed_.notify_all();
+    }
+
+    void ReleaseAll() noexcept {
+        std::lock_guard lock(mutex_);
+        for (Gate& gate : gates_) gate.released = true;
+        changed_.notify_all();
+    }
+
+private:
+    struct Gate { bool armed{false}; bool reached{false}; bool released{false}; };
+    Gate& GateFor(PipeServerTestPausePoint point) noexcept {
+        return gates_[static_cast<std::size_t>(point)];
+    }
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::array<Gate, static_cast<std::size_t>(PipeServerTestPausePoint::Count)> gates_{};
+};
+
+PipePauseController g_pipe_pause;
 
 int Fail(const char* message) {
     std::cerr << message << '\n';
@@ -100,6 +154,24 @@ bool EnqueueWithin(CitadelPipeServer& server, const CitadelEvent& event) {
         std::this_thread::yield();
     } while (std::chrono::steady_clock::now() < deadline);
     return false;
+}
+
+bool WaitForConnectionState(CitadelPipeServer& server, bool connected) {
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    do {
+        if (server.ConnectedForTest() == connected) return true;
+        std::this_thread::sleep_for(5ms);
+    } while (std::chrono::steady_clock::now() < deadline);
+    return false;
+}
+
+std::int64_t EventAmount(const std::vector<std::uint8_t>& frame) {
+    constexpr std::size_t amount_offset = 18 + 25;
+    if (frame.size() < amount_offset + 8) return -1;
+    std::uint64_t value = 0;
+    for (unsigned offset = 0; offset < 64; offset += 8)
+        value |= static_cast<std::uint64_t>(frame[amount_offset + offset / 8]) << offset;
+    return static_cast<std::int64_t>(value);
 }
 
 bool DaclContainsOnlyCurrentUserAndSystem(const std::wstring& path, SE_OBJECT_TYPE type) {
@@ -253,11 +325,14 @@ bool SecureNonceAndPipeRejectInvalidClientsAndServeEvents() {
     event.amount = 9001;
     event.provider_time = 42;
     event.source.name[0] = 'A';
+    std::copy_n("Account.1234", 12, event.source.account_name.begin());
     event.skill_name[0] = 'S';
     if (!EnqueueWithin(server, event)) { std::cerr << "enqueue failed\n"; CloseHandle(healthy); server.Stop(); return false; }
     const auto event_frame = ReadMessage(healthy);
     const bool event_ok = event_frame.size() > 18 && event_frame[4] == 2 &&
         event_frame[5] == static_cast<std::uint8_t>(CombatPipeMessageKind::CombatEvent);
+    const std::string serialized_event(event_frame.begin(), event_frame.end());
+    const bool account_name_absent = serialized_event.find("Account.1234") == std::string::npos;
 
     std::thread stop([&] { server.Stop(); });
     const auto closing = ReadMessage(healthy);
@@ -269,11 +344,56 @@ bool SecureNonceAndPipeRejectInvalidClientsAndServeEvents() {
     if (!rejected_closed) std::cerr << "wrong nonce was not closed\n";
     if (!oversized_closed) std::cerr << "oversized was not closed\n";
     if (!event_ok) std::cerr << "event frame failed size=" << event_frame.size() << "\n";
+    if (!account_name_absent) std::cerr << "account name crossed the pipe\n";
     if (!normal_close) std::cerr << "normal close failed size=" << closing.size() << "\n";
     if (!post_stop_rejected) std::cerr << "post stop enqueue accepted\n";
     if (std::filesystem::exists(nonce_path)) std::cerr << "nonce not removed\n";
-    return rejected_closed && oversized_closed && event_ok && normal_close && post_stop_rejected &&
+    return rejected_closed && oversized_closed && event_ok && account_name_absent &&
+        normal_close && post_stop_rejected &&
         !std::filesystem::exists(nonce_path);
+}
+
+bool DisconnectedSessionEventsAreNotReplayedAfterReconnect() {
+    const std::wstring stem = UniqueStem() + L".reconnect";
+    const std::wstring nonce_path =
+        (std::filesystem::temp_directory_path() / (stem + L".nonce")).wstring();
+    CitadelPipeServer server(stem, nonce_path, "test-4.0");
+    if (!server.Start()) return false;
+    std::vector<std::uint8_t> nonce;
+    if (!ReadNonce(nonce_path, nonce)) { server.Stop(); return false; }
+
+    HANDLE first = Connect(stem);
+    if (first == INVALID_HANDLE_VALUE ||
+        !WriteMessage(first, Frame(2, CombatPipeMessageKind::Hello, nonce)) ||
+        ReadMessage(first).empty() || !WaitForConnectionState(server, true)) {
+        if (first != INVALID_HANDLE_VALUE) CloseHandle(first);
+        server.Stop();
+        return false;
+    }
+    CloseHandle(first);
+    if (!WaitForConnectionState(server, false)) { server.Stop(); return false; }
+
+    CitadelEvent stale{};
+    stale.kind = ConvertedEventKind::Damage;
+    stale.amount = 111;
+    const bool disconnected_rejected = !server.Enqueue(stale);
+
+    HANDLE second = Connect(stem);
+    if (second == INVALID_HANDLE_VALUE ||
+        !WriteMessage(second, Frame(2, CombatPipeMessageKind::Hello, nonce)) ||
+        ReadMessage(second).empty() || !WaitForConnectionState(server, true)) {
+        if (second != INVALID_HANDLE_VALUE) CloseHandle(second);
+        server.Stop();
+        return false;
+    }
+    CitadelEvent current = stale;
+    current.amount = 222;
+    if (!EnqueueWithin(server, current)) { CloseHandle(second); server.Stop(); return false; }
+    const auto frame = ReadMessage(second);
+    const bool only_current_session = EventAmount(frame) == 222;
+    CloseHandle(second);
+    server.Stop();
+    return disconnected_rejected && only_current_session;
 }
 
 bool StopCancelsAWaitingServerWithinBound() {
@@ -285,6 +405,34 @@ bool StopCancelsAWaitingServerWithinBound() {
     const auto began = std::chrono::steady_clock::now();
     server.Stop();
     return std::chrono::steady_clock::now() - began < 2s && !std::filesystem::exists(nonce_path);
+}
+
+bool StopWaitsForPendingConnectCancellationCompletion() {
+    const std::wstring stem = UniqueStem() + L".pending";
+    const std::wstring nonce_path =
+        (std::filesystem::temp_directory_path() / (stem + L".nonce")).wstring();
+    g_pipe_pause.Reset();
+    g_pipe_pause.Arm(PipeServerTestPausePoint::ConnectPending);
+    g_pipe_pause.Arm(PipeServerTestPausePoint::AfterConnectCancellationCompleted);
+    CitadelPipeServer server(stem, nonce_path, "test-4.0");
+    if (!server.Start() || !g_pipe_pause.Wait(PipeServerTestPausePoint::ConnectPending)) {
+        g_pipe_pause.ReleaseAll();
+        server.Stop();
+        return false;
+    }
+    g_pipe_pause.Release(PipeServerTestPausePoint::ConnectPending);
+
+    std::atomic<bool> stopped{false};
+    std::thread stop([&] { server.Stop(); stopped.store(true, std::memory_order_release); });
+    if (!g_pipe_pause.Wait(PipeServerTestPausePoint::AfterConnectCancellationCompleted)) {
+        g_pipe_pause.ReleaseAll();
+        stop.join();
+        return false;
+    }
+    const bool waited_before_return = !stopped.load(std::memory_order_acquire);
+    g_pipe_pause.Release(PipeServerTestPausePoint::AfterConnectCancellationCompleted);
+    stop.join();
+    return waited_before_return;
 }
 
 bool StopDoesNotBlockOnAClientThatStopsReading() {
@@ -346,7 +494,15 @@ bool ASecondServerCannotReplaceTheActiveNonce() {
 
 } // namespace
 
+void CitadelPipeTestPause(PipeServerTestPausePoint point) noexcept {
+    g_pipe_pause.Pause(point);
+}
+
 int main() {
+    if (!DisconnectedSessionEventsAreNotReplayedAfterReconnect())
+        return Fail("Disconnected-session events must not replay after reconnect.");
+    if (!StopWaitsForPendingConnectCancellationCompletion())
+        return Fail("Stop must await terminal ConnectNamedPipe cancellation before event teardown.");
     if (!SecureNonceAndPipeRejectInvalidClientsAndServeEvents())
         return Fail("Pipe ACL, bounds, handshake, event, or normal close contract failed.");
     if (!StopCancelsAWaitingServerWithinBound())

@@ -138,7 +138,7 @@ public sealed class CitadelCombatClientTests
         Assert.Equal(9001, combat.Amount);
         Assert.Equal((ulong)11, combat.Actor!.Id);
         Assert.Equal((ulong)12, combat.Actor.CallbackId);
-        Assert.Equal("Account.1234", combat.Actor.AccountName);
+        Assert.Equal("", combat.Actor.AccountName);
         Assert.Equal((ushort)2, combat.Actor.Subgroup);
         Assert.Equal((uint)77, combat.BarrierDamage);
         Assert.Equal("Skill", combat.SkillName);
@@ -176,6 +176,54 @@ public sealed class CitadelCombatClientTests
         }
         finally
         {
+            File.Delete(noncePath);
+        }
+    }
+
+    [Fact]
+    public async Task AlreadyCancelledAttemptsCannotPublishDisconnectedOverActiveConnection()
+    {
+        string noncePath = WriteNonce();
+        string pipeName = UniquePipeName();
+        var releaseServer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var activeConnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transitions = new ConcurrentQueue<bool>();
+        Task server = RunServerAsync(pipeName, async pipe =>
+        {
+            await ReadMessageAsync(pipe);
+            await WriteEnvelopeAsync(pipe, CombatMessageKind.Hello, "test-4.0"u8.ToArray());
+            await releaseServer.Task;
+            await WriteEnvelopeAsync(pipe, CombatMessageKind.Closing, Array.Empty<byte>());
+        });
+
+        try
+        {
+            await using var client = new CitadelCombatClient(pipeName, noncePath);
+            client.ConnectionChanged += (connected, _) =>
+            {
+                transitions.Enqueue(connected);
+                if (connected) activeConnected.TrySetResult();
+            };
+            Task<CombatConnectResult> active = client.ConnectOnceAsync(CancellationToken.None);
+            await activeConnected.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            Task<CombatConnectResult>[] rejectedAttempts = Enumerable.Range(0, 16)
+                .Select(_ => client.ConnectOnceAsync(cancelled.Token))
+                .ToArray();
+            CombatConnectResult[] results = await Task.WhenAll(rejectedAttempts);
+            Assert.All(results, result => Assert.Equal(CombatConnectionStatus.Cancelled, result.Status));
+            Assert.Equal(new[] { true }, transitions.ToArray());
+
+            releaseServer.TrySetResult();
+            Assert.Equal(CombatConnectionStatus.NormalClose, (await active).Status);
+            await server;
+            Assert.Equal(new[] { true, false }, transitions.ToArray());
+        }
+        finally
+        {
+            releaseServer.TrySetResult();
             File.Delete(noncePath);
         }
     }
@@ -219,6 +267,9 @@ public sealed class CitadelCombatClientTests
             await disposeConnected.Task.WaitAsync(TimeSpan.FromSeconds(2));
             await disposableClient.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
             Assert.Equal(CombatConnectionStatus.Cancelled, (await disposeAttempt.WaitAsync(TimeSpan.FromSeconds(2))).Status);
+            Assert.Equal(
+                CombatConnectionStatus.Cancelled,
+                (await disposableClient.ConnectOnceAsync(CancellationToken.None)).Status);
             await disposeServer.WaitAsync(TimeSpan.FromSeconds(2));
         }
         finally
@@ -298,7 +349,7 @@ public sealed class CitadelCombatClientTests
         writer.Write(amount);
         writer.Write((long)0);
         writer.Write((uint)77);
-        WriteActor(writer, 11, 12, "Actor", "Account.1234", subgroup: 2);
+        WriteActor(writer, 11, 12, "Actor", "", subgroup: 2);
         WriteActor(writer, 21, 0, "Target", "", subgroup: 0);
         WriteString(writer, "Skill");
         return stream.ToArray();

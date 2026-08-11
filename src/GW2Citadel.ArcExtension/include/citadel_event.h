@@ -14,6 +14,7 @@ enum class ExtensionTestPausePoint {
     BeforeTryPush,
     AfterProducerFlagClear,
     AfterCallbackEntry,
+    AfterCallbackCounted,
     ShutdownEntryLockHeld,
     Count,
 };
@@ -21,6 +22,7 @@ enum class ExtensionTestPausePoint {
 void CitadelTestPause(ExtensionTestPausePoint point) noexcept;
 void CitadelTestSignalShutdownEntered() noexcept;
 void CitadelTestSignalReleaseStopCompleted() noexcept;
+std::uint32_t CitadelTestCallbacksInFlight() noexcept;
 #endif
 
 using CitadelEvent = ConvertedEvent;
@@ -59,18 +61,22 @@ public:
     bool AcceptAgent(const ag* source, const ag* target = nullptr) noexcept;
     std::size_t PendingCount() const noexcept;
     std::uint64_t DroppedCount() const noexcept;
+#if defined(GW2CITADEL_EXTENSION_TESTING)
+    std::uint32_t CallbacksInFlightForTest() const noexcept;
+#endif
 
 private:
     static constexpr std::size_t kCapacity = 256;
+    static constexpr std::uint64_t kCallbacksClosed = std::uint64_t{1} << 63;
+    static constexpr std::uint64_t kCallbackCountMask = ~kCallbacksClosed;
 
     bool TryPush(const CitadelEvent& event) noexcept;
     void ExitCallback() noexcept;
 
     std::array<CitadelEvent, kCapacity> queue_{};
     std::atomic<bool> running_{false};
-    std::atomic_flag callback_entry_lock_ = ATOMIC_FLAG_INIT;
     std::atomic_flag producer_lock_ = ATOMIC_FLAG_INIT;
-    std::atomic<std::uint32_t> callbacks_in_flight_{0};
+    std::atomic<std::uint64_t> callback_state_{kCallbacksClosed};
     std::atomic<std::size_t> pending_{0};
     std::atomic<std::uint64_t> dropped_{0};
     CitadelPipeServer* pipe_server_{nullptr};

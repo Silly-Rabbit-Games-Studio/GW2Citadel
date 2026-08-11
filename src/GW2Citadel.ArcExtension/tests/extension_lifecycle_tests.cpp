@@ -211,31 +211,63 @@ bool ReleaseWaitsForARejectedCallbackToExit() {
     if (release == nullptr) return false;
 
     g_callback_pause.Reset();
-    g_callback_pause.ArmPause(ExtensionTestPausePoint::ShutdownEntryLockHeld);
-    std::thread release_thread([release] { release(); });
-    if (!g_callback_pause.WaitForPause(ExtensionTestPausePoint::ShutdownEntryLockHeld)) {
-        ReleaseAllPausesThenJoin(release_thread);
+    g_callback_pause.ArmPause(ExtensionTestPausePoint::AfterCallbackCounted);
+    cbtevent event = FakeCombatEvent();
+    std::thread callback([&] { combat(&event, nullptr, nullptr, nullptr, 0, 1); });
+    if (!g_callback_pause.WaitForPause(ExtensionTestPausePoint::AfterCallbackCounted)) {
+        ReleaseAllPausesThenJoin(callback);
+        release();
         return false;
     }
 
-    g_callback_pause.ArmPause(ExtensionTestPausePoint::AfterCallbackEntry);
-    cbtevent event = FakeCombatEvent();
-    std::thread callback([&] { combat(&event, nullptr, nullptr, nullptr, 0, 1); });
-    if (!g_callback_pause.WaitForPause(ExtensionTestPausePoint::AfterCallbackEntry)) {
+    std::thread release_thread([release] { release(); });
+    if (!g_callback_pause.WaitForShutdownEntered()) {
         ReleaseAllPausesThenJoin(callback, &release_thread);
         return false;
     }
-
-    g_callback_pause.ReleasePause(ExtensionTestPausePoint::ShutdownEntryLockHeld);
     const bool stop_completed_while_rejected_callback_was_paused =
         g_callback_pause.WaitForReleaseStopCompleted(std::chrono::milliseconds(250));
 
-    g_callback_pause.ReleasePause(ExtensionTestPausePoint::AfterCallbackEntry);
+    g_callback_pause.ReleasePause(ExtensionTestPausePoint::AfterCallbackCounted);
     callback.join();
     release_thread.join();
 
     return !stop_completed_while_rejected_callback_was_paused &&
         g_callback_pause.WaitForReleaseStopCompleted(std::chrono::seconds(2));
+}
+
+bool LateCallbackCannotIncrementAfterReleaseObservesTerminalZero() {
+    const auto initialize = reinterpret_cast<arcdps_init_fn>(
+        get_init_addr(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0));
+    if (initialize == nullptr) return false;
+    const arcdps_exports* exports = initialize();
+    if (exports == nullptr || exports->combat == nullptr) return false;
+    const auto combat = reinterpret_cast<arcdps_combat_fn>(exports->combat);
+    const auto release = reinterpret_cast<arcdps_release_fn>(
+        get_release_addr(ARCDPS_EXTENSION_REMOVE_VIA_EXPORT));
+    if (release == nullptr) return false;
+
+    g_callback_pause.Reset();
+    g_callback_pause.ArmPause(ExtensionTestPausePoint::BeforeCallbackEntry);
+    cbtevent event = FakeCombatEvent();
+    std::thread callback([&] { combat(&event, nullptr, nullptr, nullptr, 0, 1); });
+    if (!g_callback_pause.WaitForPause(ExtensionTestPausePoint::BeforeCallbackEntry)) {
+        ReleaseAllPausesThenJoin(callback);
+        release();
+        return false;
+    }
+
+    release();
+    g_callback_pause.ArmPause(ExtensionTestPausePoint::AfterCallbackEntry);
+    g_callback_pause.ReleasePause(ExtensionTestPausePoint::BeforeCallbackEntry);
+    if (!g_callback_pause.WaitForPause(ExtensionTestPausePoint::AfterCallbackEntry)) {
+        ReleaseAllPausesThenJoin(callback);
+        return false;
+    }
+    const bool terminal_zero_remained_terminal = CitadelTestCallbacksInFlight() == 0;
+    g_callback_pause.ReleasePause(ExtensionTestPausePoint::AfterCallbackEntry);
+    callback.join();
+    return terminal_zero_remained_terminal;
 }
 
 bool TimeoutCleanupReleasesEveryArmedGate() {
@@ -281,6 +313,9 @@ int main() {
     }
     if (!ReleaseWaitsForARejectedCallbackToExit()) {
         return Fail("Release must wait for a rejected callback to exit.");
+    }
+    if (!LateCallbackCannotIncrementAfterReleaseObservesTerminalZero()) {
+        return Fail("Callbacks must not increment after release observes terminal zero.");
     }
     if (!TimeoutCleanupReleasesEveryArmedGate()) {
         return Fail("Timeout cleanup must release every armed callback gate.");

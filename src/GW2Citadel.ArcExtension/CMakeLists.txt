@@ -22,6 +22,7 @@ add_executable(pipe_server_tests
 target_compile_features(pipe_server_tests PRIVATE cxx_std_20)
 target_include_directories(pipe_server_tests PRIVATE include)
 target_link_libraries(pipe_server_tests PRIVATE advapi32 bcrypt)
+target_compile_definitions(pipe_server_tests PRIVATE GW2CITADEL_PIPE_TESTING=1)
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/extension.cpp")
     add_library(arcdps_gw2citadel SHARED src/extension.cpp src/event_converter.cpp src/pipe_server.cpp)

@@ -79,28 +79,27 @@ bool CitadelEventSink::Start() noexcept {
         running_.store(false, std::memory_order_release);
         return false;
     }
+    callback_state_.store(0, std::memory_order_release);
     return true;
 }
 
 void CitadelEventSink::Stop() noexcept {
-    running_.store(false, std::memory_order_release);
-    while (callback_entry_lock_.test_and_set(std::memory_order_acquire)) {
-    }
+    if (!running_.exchange(false, std::memory_order_acq_rel)) return;
+    std::uint64_t callbacks = callback_state_.fetch_or(kCallbacksClosed, std::memory_order_acq_rel) |
+        kCallbacksClosed;
 #if defined(GW2CITADEL_EXTENSION_TESTING)
     CitadelTestSignalShutdownEntered();
     CitadelTestPause(ExtensionTestPausePoint::ShutdownEntryLockHeld);
 #endif
+    while ((callbacks & kCallbackCountMask) != 0) {
+        callback_state_.wait(callbacks, std::memory_order_acquire);
+        callbacks = callback_state_.load(std::memory_order_acquire);
+    }
+
     while (producer_lock_.test_and_set(std::memory_order_acquire)) {
     }
     pending_.store(0, std::memory_order_release);
     producer_lock_.clear(std::memory_order_release);
-
-    callback_entry_lock_.clear(std::memory_order_release);
-    std::uint32_t callbacks = callbacks_in_flight_.load(std::memory_order_acquire);
-    while (callbacks != 0) {
-        callbacks_in_flight_.wait(callbacks, std::memory_order_acquire);
-        callbacks = callbacks_in_flight_.load(std::memory_order_acquire);
-    }
     if (pipe_server_ != nullptr) pipe_server_->Stop();
 }
 
@@ -122,20 +121,17 @@ CitadelEventSink::CallbackFlightGuard::operator bool() const noexcept {
 }
 
 CitadelEventSink::CallbackFlightGuard CitadelEventSink::EnterCallback() noexcept {
-    callbacks_in_flight_.fetch_add(1, std::memory_order_acq_rel);
-
-    if (callback_entry_lock_.test_and_set(std::memory_order_acquire)) {
-        dropped_.fetch_add(1, std::memory_order_relaxed);
-        return CallbackFlightGuard(this, false);
+    std::uint64_t state = callback_state_.load(std::memory_order_acquire);
+    while ((state & kCallbacksClosed) == 0) {
+        if (callback_state_.compare_exchange_weak(
+                state, state + 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+#if defined(GW2CITADEL_EXTENSION_TESTING)
+            CitadelTestPause(ExtensionTestPausePoint::AfterCallbackCounted);
+#endif
+            return CallbackFlightGuard(this, running_.load(std::memory_order_acquire));
+        }
     }
-
-    if (!running_.load(std::memory_order_acquire)) {
-        callback_entry_lock_.clear(std::memory_order_release);
-        return CallbackFlightGuard(this, false);
-    }
-
-    callback_entry_lock_.clear(std::memory_order_release);
-    return CallbackFlightGuard(this, true);
+    return CallbackFlightGuard(nullptr, false);
 }
 
 bool CitadelEventSink::AcceptCombat(
@@ -172,14 +168,24 @@ std::uint64_t CitadelEventSink::DroppedCount() const noexcept {
     return dropped_.load(std::memory_order_acquire);
 }
 
+#if defined(GW2CITADEL_EXTENSION_TESTING)
+std::uint32_t CitadelEventSink::CallbacksInFlightForTest() const noexcept {
+    return static_cast<std::uint32_t>(
+        callback_state_.load(std::memory_order_acquire) & kCallbackCountMask);
+}
+
+std::uint32_t CitadelTestCallbacksInFlight() noexcept {
+    return g_sink.CallbacksInFlightForTest();
+}
+#endif
+
 bool CitadelEventSink::TryPush(const CitadelEvent& event) noexcept {
     if (pipe_server_ != nullptr) {
-        if (pipe_server_->Enqueue(event)) {
+        const bool enqueued = pipe_server_->Enqueue(event);
 #if defined(GW2CITADEL_EXTENSION_TESTING)
-            CitadelTestPause(ExtensionTestPausePoint::AfterProducerFlagClear);
+        CitadelTestPause(ExtensionTestPausePoint::AfterProducerFlagClear);
 #endif
-            return true;
-        }
+        if (enqueued) return true;
         dropped_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
@@ -210,8 +216,9 @@ bool CitadelEventSink::TryPush(const CitadelEvent& event) noexcept {
 }
 
 void CitadelEventSink::ExitCallback() noexcept {
-    if (callbacks_in_flight_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        callbacks_in_flight_.notify_all();
+    const std::uint64_t previous = callback_state_.fetch_sub(1, std::memory_order_acq_rel);
+    if ((previous & kCallbackCountMask) == 1) {
+        callback_state_.notify_all();
     }
 }
 
