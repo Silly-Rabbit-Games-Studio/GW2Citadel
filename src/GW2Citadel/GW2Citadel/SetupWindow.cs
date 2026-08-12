@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using GW2Citadel.Core;
+using GW2Citadel.Updates;
 
 namespace GW2Citadel;
 
@@ -14,13 +15,14 @@ public sealed class SetupWindow : Window
 {
 	private sealed record Addon(string Name, string FileName, string OfficialUrl, bool Optional = false);
 
-	private static readonly Addon[] Addons = new Addon[6]
+	private static readonly Addon[] RequiredAddons =
 	{
-		new Addon("arcDPS", "d3d11.dll", "https://www.deltaconnected.com/arcdps/x64"),
-		new Addon("arcDPS bridge", "arcdps_bridge.dll", "https://github.com/knobin/arcdps_bridge/releases"),
-		new Addon("Unofficial Extras", "arcdps_unofficial_extras.dll", "https://github.com/Krappa322/arcdps_unofficial_extras_releases/releases"),
-		new Addon("Healing Stats", "arcdps_healing_stats.dll", "https://github.com/Krappa322/arcdps_healing_stats/releases"),
-		new Addon("Boon Table", "d3d9_arcdps_table.dll", "https://github.com/knoxfighter/GW2-ArcDPS-Boon-Table/releases"),
+		new Addon("Official arcDPS", "d3d11.dll", "https://www.deltaconnected.com/arcdps/x64"),
+		new Addon("GW2Citadel Extension", "arcdps_gw2citadel.dll", "https://github.com/gameforgecollective/GW2Citadel/releases")
+	};
+
+	private static readonly Addon[] OptionalAddons =
+	{
 		new Addon("GW2-SCT scrolling combat text", "addons\\gw2-sct.dll", "https://github.com/jake-greygoose/GW2-SCT/releases", Optional: true)
 	};
 
@@ -35,11 +37,19 @@ public sealed class SetupWindow : Window
 		TextWrapping = TextWrapping.Wrap
 	};
 
+	private readonly Button _simplifyButton = new Button
+	{
+		Content = "SIMPLIFY INSTALLATION",
+		Padding = new Thickness(11.0, 6.0, 11.0, 6.0),
+		Margin = new Thickness(0.0, 0.0, 0.0, 10.0),
+		IsEnabled = false
+	};
+
 	public SetupWindow()
 	{
 		base.Title = "GW2Citadel Add-on Check";
 		base.Width = 650.0;
-		base.Height = 590.0;
+		base.Height = 680.0;
 		base.Background = new SolidColorBrush(Color.FromRgb(22, 28, 37));
 		_gameFolder.Text = DetectGameFolder();
 		Button button = new Button
@@ -51,6 +61,10 @@ public sealed class SetupWindow : Window
 		button.Click += delegate
 		{
 			CheckFiles();
+		};
+		_simplifyButton.Click += delegate
+		{
+			SimplifyInstallation();
 		};
 		StackPanel stackPanel = new StackPanel
 		{
@@ -65,7 +79,7 @@ public sealed class SetupWindow : Window
 		});
 		stackPanel.Children.Add(new TextBlock
 		{
-			Text = "GW2Citadel no longer bundles, downloads, or installs third-party game DLLs. Check what is installed here, then use the official project pages below.",
+			Text = "GW2Citadel requires only the independently owned official arcDPS loader and the original GW2Citadel extension. Existing legacy providers can be moved safely after a preview and signed-package validation.",
 			Foreground = new SolidColorBrush(Color.FromRgb(190, 200, 212)),
 			TextWrapping = TextWrapping.Wrap,
 			Margin = new Thickness(0.0, 8.0, 0.0, 10.0)
@@ -77,6 +91,7 @@ public sealed class SetupWindow : Window
 		});
 		stackPanel.Children.Add(_gameFolder);
 		stackPanel.Children.Add(button);
+		stackPanel.Children.Add(_simplifyButton);
 		stackPanel.Children.Add(_status);
 		stackPanel.Children.Add(new TextBlock
 		{
@@ -85,8 +100,7 @@ public sealed class SetupWindow : Window
 			FontWeight = FontWeights.Bold,
 			Margin = new Thickness(0.0, 14.0, 0.0, 6.0)
 		});
-		Addon[] addons = Addons;
-		foreach (Addon addon in addons)
+		foreach (Addon addon in RequiredAddons)
 		{
 			Button button2 = new Button
 			{
@@ -101,6 +115,26 @@ public sealed class SetupWindow : Window
 				OpenOfficialPage(addon);
 			};
 			stackPanel.Children.Add(button2);
+		}
+		stackPanel.Children.Add(new TextBlock
+		{
+			Text = "OPTIONAL INTEGRATIONS",
+			Foreground = new SolidColorBrush(Color.FromRgb(230, 185, 92)),
+			FontWeight = FontWeights.Bold,
+			Margin = new Thickness(0.0, 14.0, 0.0, 6.0)
+		});
+		foreach (Addon addon in OptionalAddons)
+		{
+			Button optionalButton = new Button
+			{
+				Content = "OPEN " + addon.Name.ToUpperInvariant(),
+				HorizontalAlignment = HorizontalAlignment.Left,
+				Padding = new Thickness(9.0, 5.0, 9.0, 5.0),
+				Margin = new Thickness(0.0, 2.0, 0.0, 2.0),
+				ToolTip = addon.OfficialUrl
+			};
+			optionalButton.Click += delegate { OpenOfficialPage(addon); };
+			stackPanel.Children.Add(optionalButton);
 		}
 		base.Content = new ScrollViewer
 		{
@@ -121,10 +155,85 @@ public sealed class SetupWindow : Window
 			_status.Text = "Guild Wars 2 was not found in that folder.";
 			return;
 		}
-		List<string> list = Addons.Select((Addon addon) => (File.Exists(Path.Combine(folder, addon.FileName)) ? "Installed" : "Missing") + " - " + addon.Name + (addon.Optional ? " (optional)" : string.Empty)).ToList();
+		List<string> list = RequiredAddons.Select((Addon addon) => (File.Exists(Path.Combine(folder, addon.FileName)) ? "Installed" : "Missing") + " - " + addon.Name).ToList();
+		list.AddRange(OptionalAddons.Select((Addon addon) => (File.Exists(Path.Combine(folder, addon.FileName)) ? "Installed" : "Missing") + " - " + addon.Name + " (optional)"));
+		string[] legacy = AddonMigrationPlan.SupersededProviders
+			.Where(fileName => File.Exists(Path.Combine(folder, fileName)))
+			.ToArray();
 		list.Add("");
-		list.Add(GameDetector.IsRunning() ? "Guild Wars 2 is running. Close it before manually changing add-on files." : "File check complete. GW2Citadel did not change anything.");
+		if (legacy.Length > 0)
+		{
+			list.Add("Migration preview:");
+			list.AddRange(legacy.Select(fileName => "Backup, then disable after validation - " + fileName));
+			list.Add("Install and validate - arcdps_gw2citadel.dll (x64, signed SHA-256, protocol 2)");
+			list.Add("Rollback - restore the complete prior layout if any step fails");
+		}
+		else
+		{
+			list.Add("No exact legacy GW2Citadel provider files were detected.");
+		}
+		list.Add("");
+		list.Add(GameDetector.IsRunning() ? "Guild Wars 2 is running. Migration will wait for the game and related processes to close." : "File check complete. Nothing was changed.");
+		_simplifyButton.IsEnabled = legacy.Length > 0;
 		_status.Text = string.Join(Environment.NewLine, list);
+	}
+
+	private void SimplifyInstallation()
+	{
+		string folder = _gameFolder.Text.Trim().Trim('"');
+		if (!File.Exists(Path.Combine(folder, "Gw2-64.exe")))
+		{
+			_status.Text = "Guild Wars 2 was not found in that folder.";
+			return;
+		}
+		AddonMigrationPlan plan = AddonMigrationPlan.Create(folder);
+		string[] files = plan.Operations
+			.Where(operation => operation.Kind == MigrationOperationKind.Backup)
+			.Select(operation => Path.GetFileName(operation.Source))
+			.ToArray();
+		if (files.Length == 0)
+		{
+			CheckFiles();
+			return;
+		}
+
+		string preview = "GW2Citadel will back up these exact files:\n\n" +
+			string.Join(Environment.NewLine, files.Select(file => "• " + file)) +
+			"\n\nIt will verify and install the signed GW2Citadel extension first, validate x64 startup and protocol 2, then move only those providers out of the active folder. Any failure restores the prior layout. Official d3d11.dll is never migrated.\n\nContinue?";
+		if (MessageBox.Show(this, preview, "Simplify installation preview", MessageBoxButton.YesNo, MessageBoxImage.Information) != MessageBoxResult.Yes)
+			return;
+
+		string script = Path.Combine(AppContext.BaseDirectory, "GW2Citadel-Self-Repair.ps1");
+		string publicKey = Path.Combine(AppContext.BaseDirectory, "trust", "visible-marker-preview-signing-public.cer");
+		if (!File.Exists(script) || !File.Exists(publicKey))
+		{
+			_status.Text = "The signed migration helper or pinned public key is missing.";
+			return;
+		}
+		try
+		{
+			var start = new ProcessStartInfo
+			{
+				FileName = "powershell.exe",
+				UseShellExecute = false,
+				CreateNoWindow = true,
+				WindowStyle = ProcessWindowStyle.Hidden,
+				WorkingDirectory = AppContext.BaseDirectory
+			};
+			foreach (string argument in new[]
+			{
+				"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+				"-SimplifyInstallation", "-GamePath", folder, "-InstallRoot", AppContext.BaseDirectory,
+				"-PublicKeyPath", publicKey, "-WaitForProcessId", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+			})
+				start.ArgumentList.Add(argument);
+			Process.Start(start);
+			Application.Current.Shutdown();
+		}
+		catch (Exception ex)
+		{
+			_status.Text = "Could not start the migration: " + ex.Message;
+		}
 	}
 
 	private void OpenOfficialPage(Addon addon)

@@ -8,6 +8,7 @@ param(
     [switch]$RunProductionUpdateCheck,
     [switch]$InstallPendingUpdate,
     [switch]$RecoverIncompleteUpdate,
+    [switch]$SimplifyInstallation,
     [int]$MaximumUpdateChecks = 0,
     [string]$ManifestPath,
     [string]$SignaturePath,
@@ -39,6 +40,18 @@ $script:ArcDpsMd5Url = 'https://www.deltaconnected.com/arcdps/x64/d3d11.dll.md5s
 $script:ArcDpsDownloadUrl = 'https://www.deltaconnected.com/arcdps/x64/d3d11.dll'
 $script:GW2BuildUrl = 'https://api.guildwars2.com/v2/build'
 $script:Patcher2ManifestFeedUrl = 'https://github.com/gameforgecollective/GW2Citadel/releases/latest/download/GW2Citadel-patcher2-preview.json'
+$script:GW2CitadelSupersededProviders = @(
+    'arcdps_bridge.dll',
+    'arcdps_healing_stats.dll',
+    'd3d9_arcdps_table.dll',
+    'arcdps_unofficial_extras.dll'
+)
+$script:GW2CitadelSupersededProviderConfigurations = @(
+    'arcdps_bridge.ini',
+    'arcdps_healing_stats.ini',
+    'arcdps_table.ini',
+    'arcdps_unofficial_extras.ini'
+)
 $script:RequiredCompatibilityComponents = @(
     'arcDPS', 'bridge', 'healing', 'boon', 'extras',
     'citadelClient', 'recognitionData', 'cacheSchema'
@@ -1371,6 +1384,577 @@ function Get-GW2CitadelGameBuild {
     $gameExecutable = Join-Path $GamePath 'Gw2-64.exe'
     if (-not (Test-Path -LiteralPath $gameExecutable -PathType Leaf)) { return $null }
     return (Get-Item -LiteralPath $gameExecutable).VersionInfo.FileVersion
+}
+
+function Get-GW2CitadelFileSha256Strict {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $stream = [IO.File]::Open(
+        [IO.Path]::GetFullPath($Path),
+        [IO.FileMode]::Open,
+        [IO.FileAccess]::Read,
+        [IO.FileShare]::Read)
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '') }
+        finally { $sha.Dispose() }
+    }
+    finally { $stream.Dispose() }
+}
+
+function Wait-GW2CitadelMigrationProcessGate {
+    param(
+        [scriptblock]$ProcessIdentityAction,
+        [scriptblock]$WaitAction,
+        [timespan]$Timeout = ([timespan]::FromHours(6))
+    )
+
+    if (-not $ProcessIdentityAction) { $ProcessIdentityAction = { Get-GW2CitadelRunningProcessNames } }
+    if (-not $WaitAction) { $WaitAction = { param($duration) Start-Sleep -Milliseconds ([int]$duration.TotalMilliseconds) } }
+    $deadline = [datetime]::UtcNow.Add($Timeout)
+    while (Test-GW2CitadelProcessActive -RunningProcessNames @(& $ProcessIdentityAction) -BlockedNames @('Gw2-64', 'Gw2', 'ArenaNet', 'GW2Citadel')) {
+        if ([datetime]::UtcNow -ge $deadline) {
+            throw 'Timed out waiting for every relevant Guild Wars 2 and GW2Citadel process to close.'
+        }
+        & $WaitAction ([timespan]::FromSeconds(2))
+    }
+}
+
+function Assert-GW2CitadelMigrationProcessesClosed {
+    param([Parameter(Mandatory = $true)][scriptblock]$ProcessIdentityAction)
+
+    if (Test-GW2CitadelProcessActive -RunningProcessNames @(& $ProcessIdentityAction) -BlockedNames @('Gw2-64', 'Gw2', 'ArenaNet', 'GW2Citadel')) {
+        throw 'A relevant Guild Wars 2 or GW2Citadel process started during migration.'
+    }
+}
+
+function Add-GW2CitadelMigrationOperation {
+    param(
+        [Parameter(Mandatory = $true)]$Journal,
+        [Parameter(Mandatory = $true)][string]$Kind,
+        [Parameter(Mandatory = $true)][string]$Source,
+        [Parameter(Mandatory = $true)][string]$Destination,
+        [string]$Sha256
+    )
+
+    $operations = @($Journal.operations)
+    $operations += [pscustomobject]@{
+        kind = $Kind
+        source = [IO.Path]::GetFullPath($Source)
+        destination = $Destination
+        sha256 = $Sha256
+        completedUtc = [datetime]::UtcNow.ToString('o')
+    }
+    $Journal.operations = $operations
+}
+
+function Move-GW2CitadelMigrationAtomically {
+    param(
+        [Parameter(Mandatory = $true)]$Journal,
+        [Parameter(Mandatory = $true)][string]$Kind,
+        [Parameter(Mandatory = $true)][string]$Source,
+        [Parameter(Mandatory = $true)][string]$Destination,
+        [scriptblock]$ProcessIdentityAction,
+        [scriptblock]$BeforeAtomicMoveAction,
+        [scriptblock]$AfterAtomicMoveAction
+    )
+
+    $fullSource = [IO.Path]::GetFullPath($Source)
+    $fullDestination = [IO.Path]::GetFullPath($Destination)
+    if ([IO.Path]::GetPathRoot($fullSource) -ine [IO.Path]::GetPathRoot($fullDestination)) {
+        throw 'A migration atomic move crossed filesystem volumes.'
+    }
+    if (-not (Test-Path -LiteralPath $fullSource -PathType Leaf)) {
+        throw "A migration move source is missing: $fullSource"
+    }
+    if (Test-Path -LiteralPath $fullDestination) {
+        throw "A migration move destination already exists: $fullDestination"
+    }
+    New-Item -ItemType Directory -Path (Split-Path -Parent $fullDestination) -Force | Out-Null
+    $operation = [pscustomobject]@{
+        Kind = $Kind
+        Source = $fullSource
+        Destination = $fullDestination
+    }
+    $Journal.pendingOperation = $operation
+    Write-GW2CitadelDurableJson -Path $Journal.journalPath -Value $Journal
+    if ($BeforeAtomicMoveAction) { & $BeforeAtomicMoveAction $Journal.journalPath $operation }
+    if ($ProcessIdentityAction) { Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction }
+    [IO.File]::Move($fullSource, $fullDestination)
+    Add-GW2CitadelMigrationOperation -Journal $Journal -Kind $Kind -Source $fullSource -Destination $fullDestination
+    $Journal.pendingOperation = $null
+    Write-GW2CitadelDurableJson -Path $Journal.journalPath -Value $Journal
+    if ($AfterAtomicMoveAction) { & $AfterAtomicMoveAction $Journal.journalPath $operation }
+}
+
+function Assert-GW2CitadelMigrationJournal {
+    param(
+        [Parameter(Mandatory = $true)]$Journal,
+        [Parameter(Mandatory = $true)][string]$JournalPath,
+        [Parameter(Mandatory = $true)][string]$GamePath,
+        [Parameter(Mandatory = $true)][string]$UpdaterRoot
+    )
+
+    $gameRoot = [IO.Path]::GetFullPath($GamePath).TrimEnd('\')
+    $updater = [IO.Path]::GetFullPath($UpdaterRoot).TrimEnd('\')
+    $migrationRoot = [IO.Path]::GetFullPath([string]$Journal.migrationRoot).TrimEnd('\')
+    $expectedMigrations = Join-Path $updater 'migrations'
+    $expectedHoldingRoot = Join-Path $gameRoot ".gw2citadel-disabled\$([IO.Path]::GetFileName($migrationRoot))"
+    if ($Journal.schemaVersion -ne 1 -or
+        @('Prepared', 'Committed', 'Recovered', 'RecoveryFailed') -cnotcontains [string]$Journal.status -or
+        [IO.Path]::GetFullPath([string]$Journal.gameRoot).TrimEnd('\') -ine $gameRoot -or
+        [IO.Path]::GetFullPath([string]$Journal.updaterRoot).TrimEnd('\') -ine $updater -or
+        [IO.Path]::GetFullPath([string]$Journal.holdingRoot).TrimEnd('\') -ine $expectedHoldingRoot.TrimEnd('\') -or
+        -not (Test-GW2CitadelPathWithinRoot -Root $expectedMigrations -Path $migrationRoot) -or
+        [IO.Path]::GetFullPath($JournalPath) -ine (Join-Path $migrationRoot 'migration.json')) {
+        throw 'The simplify-installation journal escaped its exact migration, updater, or game root.'
+    }
+
+    $entries = @($Journal.legacyProviders)
+    $names = @($entries | ForEach-Object { [string]$_.name })
+    if ($entries.Count -gt $script:GW2CitadelSupersededProviders.Count -or
+        @($names | Select-Object -Unique).Count -ne $names.Count) {
+        throw 'The simplify-installation journal contains duplicate or excessive legacy providers.'
+    }
+    foreach ($entry in $entries) {
+        if ($script:GW2CitadelSupersededProviders -cnotcontains [string]$entry.name -or
+            [IO.Path]::GetFullPath([string]$entry.source) -ine (Join-Path $gameRoot ([string]$entry.name)) -or
+            -not (Test-GW2CitadelPathWithinRoot -Root (Join-Path $migrationRoot 'backup') -Path ([string]$entry.backup)) -or
+            -not (Test-GW2CitadelPathWithinRoot -Root ([string]$Journal.holdingRoot) -Path ([string]$entry.disabled)) -or
+            -not (Test-GW2CitadelSha256 -Value ([string]$entry.sha256))) {
+            throw 'The simplify-installation journal contains a non-exact or untrusted provider entry.'
+        }
+    }
+
+    $extensionTarget = Join-Path $gameRoot 'arcdps_gw2citadel.dll'
+    if ([IO.Path]::GetFullPath([string]$Journal.extension.target) -ine $extensionTarget -or
+        -not (Test-GW2CitadelPathWithinRoot -Root (Join-Path $migrationRoot 'backup') -Path ([string]$Journal.extension.backup)) -or
+        -not (Test-GW2CitadelPathWithinRoot -Root ([string]$Journal.holdingRoot) -Path ([string]$Journal.extension.priorHolding)) -or
+        -not (Test-GW2CitadelPathWithinRoot -Root ([string]$Journal.holdingRoot) -Path ([string]$Journal.extension.failedHolding))) {
+        throw 'The simplify-installation journal contains an untrusted owned-extension entry.'
+    }
+    $compatibilityTarget = Join-Path $updater 'compatibility.json'
+    $compatibilityHoldingRoot = Join-Path $migrationRoot 'holding'
+    if ([IO.Path]::GetFullPath([string]$Journal.compatibility.target) -ine $compatibilityTarget -or
+        -not (Test-GW2CitadelPathWithinRoot -Root (Join-Path $migrationRoot 'backup') -Path ([string]$Journal.compatibility.backup)) -or
+        -not (Test-GW2CitadelPathWithinRoot -Root $compatibilityHoldingRoot -Path ([string]$Journal.compatibility.priorHolding)) -or
+        -not (Test-GW2CitadelPathWithinRoot -Root $compatibilityHoldingRoot -Path ([string]$Journal.compatibility.failedHolding)) -or
+        -not (Test-GW2CitadelPathWithinRoot -Root $migrationRoot -Path ([string]$Journal.compatibility.validated))) {
+        throw 'The simplify-installation journal contains an untrusted compatibility-state entry.'
+    }
+    return $Journal
+}
+
+function Restore-Patcher2Migration {
+    param(
+        [Parameter(Mandatory = $true)][string]$JournalPath,
+        [Parameter(Mandatory = $true)][string]$GamePath,
+        [Parameter(Mandatory = $true)][string]$UpdaterRoot,
+        [scriptblock]$ProcessIdentityAction,
+        [scriptblock]$BeforeAtomicMoveAction,
+        [scriptblock]$AfterAtomicMoveAction
+    )
+
+    $journal = Get-Content -LiteralPath $JournalPath -Raw | ConvertFrom-Json
+    Assert-GW2CitadelMigrationJournal -Journal $journal -JournalPath $JournalPath -GamePath $GamePath -UpdaterRoot $UpdaterRoot | Out-Null
+    if (-not $ProcessIdentityAction) { $ProcessIdentityAction = { Get-GW2CitadelRunningProcessNames } }
+    Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
+    if ([string]$journal.status -ceq 'Committed' -or [string]$journal.status -ceq 'Recovered') {
+        return [pscustomobject]@{ Status = [string]$journal.status; JournalPath = $JournalPath }
+    }
+
+    $errors = @()
+    try {
+        $state = $journal.compatibility
+        $targetExists = Test-Path -LiteralPath $state.target -PathType Leaf
+        $activeHash = if ($targetExists) { Get-GW2CitadelFileSha256Strict -Path $state.target } else { $null }
+        $priorHoldingExists = Test-Path -LiteralPath $state.priorHolding -PathType Leaf
+        if ($targetExists -and $activeHash -ceq [string]$state.publishedSha256) {
+            Move-GW2CitadelMigrationAtomically -Journal $journal -Kind 'Rollback' -Source $state.target -Destination $state.failedHolding -ProcessIdentityAction $ProcessIdentityAction -BeforeAtomicMoveAction $BeforeAtomicMoveAction -AfterAtomicMoveAction $AfterAtomicMoveAction
+            $targetExists = $false
+        }
+        if ($state.existed) {
+            if ($priorHoldingExists) {
+                if ($targetExists) { throw 'The prior compatibility-state target is unexpectedly occupied during rollback.' }
+                Move-GW2CitadelMigrationAtomically -Journal $journal -Kind 'Rollback' -Source $state.priorHolding -Destination $state.target -ProcessIdentityAction $ProcessIdentityAction -BeforeAtomicMoveAction $BeforeAtomicMoveAction -AfterAtomicMoveAction $AfterAtomicMoveAction
+            }
+            elseif (-not $targetExists -or $activeHash -cne [string]$state.priorSha256) {
+                throw 'The prior compatibility state is absent from both its active and holding paths.'
+            }
+            if ((Get-GW2CitadelFileSha256Strict -Path $state.target) -cne [string]$state.priorSha256) {
+                throw 'The restored prior compatibility state failed SHA-256 verification.'
+            }
+        }
+        elseif ($targetExists) {
+            throw 'Rollback left a newly published compatibility state active.'
+        }
+    }
+    catch { $errors += $_.Exception.Message }
+    $providers = @($journal.legacyProviders)
+    for ($index = $providers.Count - 1; $index -ge 0; $index--) {
+        $entry = $providers[$index]
+        try {
+            if (Test-Path -LiteralPath $entry.disabled -PathType Leaf) {
+                if (Test-Path -LiteralPath $entry.source) {
+                    throw "Cannot restore $($entry.name) because its exact active path is occupied."
+                }
+                Move-GW2CitadelMigrationAtomically -Journal $journal -Kind 'Rollback' -Source $entry.disabled -Destination $entry.source -ProcessIdentityAction $ProcessIdentityAction -BeforeAtomicMoveAction $BeforeAtomicMoveAction -AfterAtomicMoveAction $AfterAtomicMoveAction
+            }
+            if (-not (Test-Path -LiteralPath $entry.source -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $entry.source -Algorithm SHA256).Hash -cne [string]$entry.sha256) {
+                throw "Restored legacy provider failed SHA-256 verification: $($entry.name)"
+            }
+        }
+        catch { $errors += $_.Exception.Message }
+    }
+
+    try {
+        $target = [string]$journal.extension.target
+        $targetExists = Test-Path -LiteralPath $target -PathType Leaf
+        $activeHash = if ($targetExists) { Get-GW2CitadelFileSha256Strict -Path $target } else { $null }
+        $priorHoldingExists = Test-Path -LiteralPath $journal.extension.priorHolding -PathType Leaf
+        if ($targetExists -and $activeHash -ceq [string]$journal.extension.installedSha256) {
+            $failedHolding = [string]$journal.extension.failedHolding
+            if (Test-Path -LiteralPath $failedHolding) {
+                $failedHolding = Join-Path ([string]$journal.holdingRoot) ('failed-owned-extension-' + [guid]::NewGuid().ToString('N') + '.dll')
+            }
+            Move-GW2CitadelMigrationAtomically -Journal $journal -Kind 'Rollback' -Source $target -Destination $failedHolding -ProcessIdentityAction $ProcessIdentityAction -BeforeAtomicMoveAction $BeforeAtomicMoveAction -AfterAtomicMoveAction $AfterAtomicMoveAction
+            $targetExists = $false
+        }
+        if ($journal.extension.existed) {
+            if ($priorHoldingExists) {
+                if ($targetExists) { throw 'The prior owned extension target is unexpectedly occupied during rollback.' }
+                Move-GW2CitadelMigrationAtomically -Journal $journal -Kind 'Rollback' -Source $journal.extension.priorHolding -Destination $target -ProcessIdentityAction $ProcessIdentityAction -BeforeAtomicMoveAction $BeforeAtomicMoveAction -AfterAtomicMoveAction $AfterAtomicMoveAction
+            }
+            elseif (-not $targetExists -or $activeHash -cne [string]$journal.extension.priorSha256) {
+                throw 'The prior owned extension is absent from both its active and holding paths.'
+            }
+            if ((Get-GW2CitadelFileSha256Strict -Path $target) -cne [string]$journal.extension.priorSha256) {
+                throw 'The restored prior owned extension failed SHA-256 verification.'
+            }
+        }
+        elseif ($targetExists) {
+            throw 'Rollback left a newly installed owned extension active.'
+        }
+    }
+    catch { $errors += $_.Exception.Message }
+
+    if ($errors.Count -gt 0) {
+        $journal.status = 'RecoveryFailed'
+        $journal.error = $errors -join '; '
+        Write-GW2CitadelDurableJson -Path $JournalPath -Value $journal
+        throw "Simplify-installation rollback was incomplete: $($journal.error)"
+    }
+    $journal.status = 'Recovered'
+    $journal.pendingOperation = $null
+    $journal.recoveredUtc = [datetime]::UtcNow.ToString('o')
+    Write-GW2CitadelDurableJson -Path $JournalPath -Value $journal
+    return [pscustomobject]@{ Status = 'Recovered'; JournalPath = $JournalPath }
+}
+
+function Recover-Patcher2Migrations {
+    param(
+        [string]$GamePath,
+        [Parameter(Mandatory = $true)][string]$UpdaterRoot
+    )
+
+    $migrationsRoot = Join-Path $UpdaterRoot 'migrations'
+    if (-not (Test-Path -LiteralPath $migrationsRoot -PathType Container)) { return }
+    foreach ($directory in @(Get-ChildItem -LiteralPath $migrationsRoot -Directory -Force | Sort-Object Name)) {
+        $journalPath = Join-Path $directory.FullName 'migration.json'
+        if (-not (Test-Path -LiteralPath $journalPath -PathType Leaf)) { continue }
+        $journal = Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json
+        if (@('Prepared', 'RecoveryFailed') -ccontains [string]$journal.status) {
+            $recoveryGamePath = if ([string]::IsNullOrWhiteSpace($GamePath)) { [string]$journal.gameRoot } else { $GamePath }
+            if ([string]::IsNullOrWhiteSpace($recoveryGamePath) -or
+                -not (Test-Path -LiteralPath (Join-Path $recoveryGamePath 'Gw2-64.exe') -PathType Leaf) -or
+                -not (Test-GW2CitadelPeX64 -Path (Join-Path $recoveryGamePath 'Gw2-64.exe'))) {
+                throw 'An incomplete migration does not identify a validated Guild Wars 2 root.'
+            }
+            Restore-Patcher2Migration -JournalPath $journalPath -GamePath $recoveryGamePath -UpdaterRoot $UpdaterRoot | Out-Null
+        }
+    }
+}
+
+function Invoke-Patcher2Migration {
+    param(
+        [Parameter(Mandatory = $true)][string]$GamePath,
+        [Parameter(Mandatory = $true)][string]$InstallRoot,
+        [string]$UpdaterRoot = (Get-GW2CitadelUpdaterRoot),
+        [string]$ManifestPath,
+        [string]$SignaturePath,
+        [string]$PublicKeyPath = (Join-Path $script:GW2CitadelScriptRoot 'trust\visible-marker-preview-signing-public.cer'),
+        [string]$GameBuild,
+        [string]$StagedExtensionPath,
+        [string]$CompatibilityStatePath,
+        [scriptblock]$ManifestDownloadAction,
+        [scriptblock]$ExtensionDownloadAction,
+        [scriptblock]$ProcessIdentityAction,
+        [scriptblock]$WaitAction,
+        [scriptblock]$ValidationAction,
+        [scriptblock]$BeforeAtomicMoveAction,
+        [scriptblock]$AfterAtomicMoveAction,
+        [switch]$SimulateValidationFailure
+    )
+
+    $gameRoot = [IO.Path]::GetFullPath($GamePath).TrimEnd('\')
+    $install = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
+    $updater = [IO.Path]::GetFullPath($UpdaterRoot).TrimEnd('\')
+    $expectedCompatibilityStatePath = Join-Path $updater 'compatibility.json'
+    if (-not [string]::IsNullOrWhiteSpace($CompatibilityStatePath) -and
+        [IO.Path]::GetFullPath($CompatibilityStatePath) -ine $expectedCompatibilityStatePath) {
+        throw 'Simplify installation requires the canonical Patcher 2 compatibility-state path.'
+    }
+    $CompatibilityStatePath = $expectedCompatibilityStatePath
+    if (-not (Test-Path -LiteralPath $gameRoot -PathType Container)) { throw 'The Guild Wars 2 migration directory does not exist.' }
+    if (-not (Test-Path -LiteralPath $install -PathType Container)) { throw 'The GW2Citadel install directory does not exist.' }
+    if (-not (Test-GW2CitadelPathWithinRoot -Root $gameRoot -Path (Join-Path $gameRoot '.gw2citadel-migration-probe')) -or
+        -not (Test-GW2CitadelPathWithinRoot -Root $updater -Path (Join-Path $updater 'migrations\root-probe'))) {
+        throw 'Simplify installation requires trusted non-reparse game and updater roots.'
+    }
+    if (-not $ProcessIdentityAction) { $ProcessIdentityAction = { Get-GW2CitadelRunningProcessNames } }
+
+    # Trust is established before the migrations directory or any game file is touched.
+    $manifest = if ($ManifestPath) {
+        if (-not $SignaturePath) { $SignaturePath = "$ManifestPath.sig" }
+        Get-GW2CitadelVerifiedPatcher2Manifest -ManifestPath $ManifestPath -SignaturePath $SignaturePath -PublicKeyPath $PublicKeyPath
+    }
+    else {
+        Get-GW2CitadelVerifiedRemotePatcher2Manifest -PublicKeyPath $PublicKeyPath -WorkRoot $updater -DownloadAction $ManifestDownloadAction
+    }
+    if ($manifest.published -ne $true) { throw 'Simplify installation requires published signed owned-extension evidence.' }
+    if ([string]::IsNullOrWhiteSpace($GameBuild)) { $GameBuild = Get-GW2CitadelOfficialGameBuild }
+    if ([string]::IsNullOrWhiteSpace($GameBuild)) { throw 'Simplify installation requires the authoritative numeric GW2 build.' }
+    $evidence = @($manifest.compatibilityEvidence | Where-Object { [string]$_.gameBuild -ceq $GameBuild })
+    if ($evidence.Count -ne 1 -or [long]$evidence[0].companionProtocol -ne 2) {
+        throw 'The signed owned-extension evidence does not authorize this exact GW2 build and protocol 2.'
+    }
+    $evidence = $evidence[0]
+    $extensionAsset = @($manifest.ownedAssets | Where-Object { $_.name -ceq 'arcdps_gw2citadel.dll' }) | Select-Object -First 1
+    $clientAsset = @($manifest.ownedAssets | Where-Object { $_.name -ceq 'GW2Citadel.exe' }) | Select-Object -First 1
+    $clientPath = Join-Path $install 'GW2Citadel.exe'
+    $officialPath = Join-Path $gameRoot 'd3d11.dll'
+    if (-not (Test-GW2CitadelProviderBinary -Name 'arcDPS' -Path $officialPath) -or
+        (Get-FileHash -LiteralPath $officialPath -Algorithm SHA256).Hash -cne [string]$evidence.officialArcDpsSha256) {
+        throw 'The installed official arcDPS file does not match the signed compatibility evidence.'
+    }
+    if (-not (Test-Path -LiteralPath $clientPath -PathType Leaf) -or
+        (Get-Item -LiteralPath $clientPath).Length -ne [long]$clientAsset.size -or
+        (Get-FileHash -LiteralPath $clientPath -Algorithm SHA256).Hash -cne [string]$clientAsset.sha256) {
+        throw 'The installed companion does not match the signed owned package.'
+    }
+
+    $verifiedSource = $null
+    $downloadTemp = $null
+    $migrationMutex = $null
+    if ($StagedExtensionPath) {
+        $verifiedSource = [IO.Path]::GetFullPath($StagedExtensionPath)
+    }
+    else {
+        if (-not $ExtensionDownloadAction) {
+            $ExtensionDownloadAction = { param($uri, $destination) Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $destination }
+        }
+        New-Item -ItemType Directory -Path $updater -Force | Out-Null
+        $downloadTemp = Join-Path $updater ('verified-extension-' + [guid]::NewGuid().ToString('N') + '.dll')
+        & $ExtensionDownloadAction ([string]$extensionAsset.downloadUrl) $downloadTemp
+        $verifiedSource = $downloadTemp
+    }
+    try {
+        if (-not (Test-Path -LiteralPath $verifiedSource -PathType Leaf) -or
+            (Get-Item -LiteralPath $verifiedSource).Length -ne [long]$extensionAsset.size -or
+            (Get-FileHash -LiteralPath $verifiedSource -Algorithm SHA256).Hash -cne [string]$extensionAsset.sha256 -or
+            [string]$extensionAsset.sha256 -cne [string]$evidence.ownedExtensionSha256 -or
+            -not (Test-GW2CitadelProviderBinary -Name 'bridge' -Path $verifiedSource)) {
+            throw 'The owned extension package failed its signed SHA-256, size, x64, or startup-export validation.'
+        }
+
+        Wait-GW2CitadelMigrationProcessGate -ProcessIdentityAction $ProcessIdentityAction -WaitAction $WaitAction
+        New-Item -ItemType Directory -Path $updater -Force | Out-Null
+        $migrationMutex = Enter-GW2CitadelAppInstallMutex -LockPath (Join-Path $updater 'app-install.lock')
+        if (-not $migrationMutex) { throw 'Another GW2Citadel application or installer owns the migration window.' }
+        Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
+        if ((Get-GW2CitadelFileSha256Strict -Path $officialPath) -cne [string]$evidence.officialArcDpsSha256 -or
+            (Get-GW2CitadelFileSha256Strict -Path $clientPath) -cne [string]$clientAsset.sha256 -or
+            (Get-GW2CitadelFileSha256Strict -Path $verifiedSource) -cne [string]$extensionAsset.sha256) {
+            throw 'A signed migration input changed while waiting for the closed-process install window.'
+        }
+        Recover-Patcher2Migrations -GamePath $gameRoot -UpdaterRoot $updater
+
+        $stamp = [datetime]::UtcNow.ToString("yyyyMMdd'T'HHmmss.fffffff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+        $migrationRoot = Join-Path $updater "migrations\$stamp"
+        if (Test-Path -LiteralPath $migrationRoot) {
+            $migrationRoot = "$migrationRoot-$([guid]::NewGuid().ToString('N'))"
+        }
+        $backupRoot = Join-Path $migrationRoot 'backup'
+        $stagingRoot = Join-Path $migrationRoot 'staging'
+        $migrationHoldingRoot = Join-Path $migrationRoot 'holding'
+        $holdingRoot = Join-Path $gameRoot ".gw2citadel-disabled\$([IO.Path]::GetFileName($migrationRoot))"
+        New-Item -ItemType Directory -Path $backupRoot, $stagingRoot, $migrationHoldingRoot, $holdingRoot -Force | Out-Null
+        $stagedVerified = Join-Path $stagingRoot 'arcdps_gw2citadel.dll'
+        Copy-GW2CitadelFileDurably -Source $verifiedSource -Destination $stagedVerified
+        if ((Get-FileHash -LiteralPath $stagedVerified -Algorithm SHA256).Hash -cne [string]$extensionAsset.sha256) {
+            throw 'The owned extension changed while entering migration staging.'
+        }
+
+        $legacyEntries = @()
+        foreach ($providerName in $script:GW2CitadelSupersededProviders) {
+            $source = Join-Path $gameRoot $providerName
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { continue }
+            $sha256 = Get-GW2CitadelFileSha256Strict -Path $source
+            $backup = Join-Path $backupRoot $providerName
+            Copy-GW2CitadelFileDurably -Source $source -Destination $backup
+            if ((Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash -cne $sha256) {
+                throw "The dated backup failed integrity verification: $providerName"
+            }
+            $legacyEntries += [pscustomobject]@{
+                name = $providerName
+                source = $source
+                backup = $backup
+                disabled = Join-Path $holdingRoot $providerName
+                sha256 = $sha256
+            }
+        }
+
+        $configurationEntries = @()
+        $configurationBackupRoot = Join-Path $backupRoot 'configuration'
+        foreach ($configName in $script:GW2CitadelSupersededProviderConfigurations) {
+            $source = Join-Path $gameRoot $configName
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { continue }
+            $sha256 = Get-GW2CitadelFileSha256Strict -Path $source
+            $backup = Join-Path $configurationBackupRoot $configName
+            New-Item -ItemType Directory -Path $configurationBackupRoot -Force | Out-Null
+            Copy-GW2CitadelFileDurably -Source $source -Destination $backup
+            if ((Get-GW2CitadelFileSha256Strict -Path $backup) -cne $sha256) {
+                throw "The dated configuration backup failed integrity verification: $configName"
+            }
+            $configurationEntries += [pscustomobject]@{
+                name = $configName
+                source = $source
+                backup = $backup
+                sha256 = $sha256
+            }
+        }
+
+        $extensionTarget = Join-Path $gameRoot 'arcdps_gw2citadel.dll'
+        $extensionExisted = Test-Path -LiteralPath $extensionTarget -PathType Leaf
+        $priorExtensionHash = if ($extensionExisted) { (Get-FileHash -LiteralPath $extensionTarget -Algorithm SHA256).Hash } else { $null }
+        $priorBackup = Join-Path $backupRoot 'arcdps_gw2citadel.dll.prior'
+        if ($extensionExisted) { Copy-GW2CitadelFileDurably -Source $extensionTarget -Destination $priorBackup }
+        $compatibilityExisted = Test-Path -LiteralPath $CompatibilityStatePath -PathType Leaf
+        $priorCompatibilityHash = if ($compatibilityExisted) { Get-GW2CitadelFileSha256Strict -Path $CompatibilityStatePath } else { $null }
+        $priorCompatibilityBackup = Join-Path $backupRoot 'compatibility.json.prior'
+        if ($compatibilityExisted) {
+            Copy-GW2CitadelFileDurably -Source $CompatibilityStatePath -Destination $priorCompatibilityBackup
+            if ((Get-GW2CitadelFileSha256Strict -Path $priorCompatibilityBackup) -cne $priorCompatibilityHash) {
+                throw 'The prior compatibility-state backup failed integrity verification.'
+            }
+        }
+        $validatedCompatibilityPath = Join-Path $migrationRoot 'validated-compatibility.json'
+        $journalPath = Join-Path $migrationRoot 'migration.json'
+        $journal = [pscustomobject]@{
+            schemaVersion = 1
+            status = 'Prepared'
+            gameRoot = $gameRoot
+            updaterRoot = $updater
+            migrationRoot = $migrationRoot
+            journalPath = $journalPath
+            holdingRoot = $holdingRoot
+            gameBuild = $GameBuild
+            signedManifestSha256 = if ($ManifestPath) { (Get-FileHash -LiteralPath $ManifestPath -Algorithm SHA256).Hash } else { $null }
+            legacyProviders = $legacyEntries
+            configurationBackups = $configurationEntries
+            extension = [pscustomobject]@{
+                target = $extensionTarget
+                backup = $priorBackup
+                existed = [bool]$extensionExisted
+                priorSha256 = $priorExtensionHash
+                installedSha256 = [string]$extensionAsset.sha256
+                priorHolding = Join-Path $holdingRoot 'arcdps_gw2citadel.dll.prior'
+                failedHolding = Join-Path $holdingRoot 'arcdps_gw2citadel.dll.failed'
+            }
+            compatibility = [pscustomobject]@{
+                target = $CompatibilityStatePath
+                backup = $priorCompatibilityBackup
+                existed = [bool]$compatibilityExisted
+                priorSha256 = $priorCompatibilityHash
+                publishedSha256 = $null
+                validated = $validatedCompatibilityPath
+                priorHolding = Join-Path $migrationHoldingRoot 'compatibility.json.prior'
+                failedHolding = Join-Path $migrationHoldingRoot 'compatibility.json.failed'
+            }
+            operations = @($legacyEntries | ForEach-Object {
+                [pscustomobject]@{ kind = 'Backup'; source = $_.source; destination = $_.backup; sha256 = $_.sha256; completedUtc = [datetime]::UtcNow.ToString('o') }
+            })
+            pendingOperation = $null
+            createdUtc = [datetime]::UtcNow.ToString('o')
+            committedUtc = $null
+            recoveredUtc = $null
+            error = $null
+        }
+        Write-GW2CitadelDurableJson -Path $journalPath -Value $journal
+
+        try {
+            $incoming = Join-Path $holdingRoot 'arcdps_gw2citadel.dll.incoming'
+            Copy-GW2CitadelFileDurably -Source $stagedVerified -Destination $incoming
+            if ((Get-FileHash -LiteralPath $incoming -Algorithm SHA256).Hash -cne [string]$extensionAsset.sha256) {
+                throw 'The same-volume owned extension staging file failed verification.'
+            }
+            Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
+            if ($extensionExisted) {
+                Move-GW2CitadelMigrationAtomically -Journal $journal -Kind 'Install' -Source $extensionTarget -Destination $journal.extension.priorHolding -ProcessIdentityAction $ProcessIdentityAction -BeforeAtomicMoveAction $BeforeAtomicMoveAction -AfterAtomicMoveAction $AfterAtomicMoveAction
+            }
+            Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
+            Move-GW2CitadelMigrationAtomically -Journal $journal -Kind 'Install' -Source $incoming -Destination $extensionTarget -ProcessIdentityAction $ProcessIdentityAction -BeforeAtomicMoveAction $BeforeAtomicMoveAction -AfterAtomicMoveAction $AfterAtomicMoveAction
+
+            $valid = (Get-FileHash -LiteralPath $extensionTarget -Algorithm SHA256).Hash -ceq [string]$extensionAsset.sha256 -and
+                (Test-GW2CitadelProviderBinary -Name 'bridge' -Path $extensionTarget) -and
+                [long]$evidence.companionProtocol -eq 2
+            if ($ValidationAction) { $valid = $valid -and [bool](& $ValidationAction $extensionTarget $evidence) }
+            if ($SimulateValidationFailure) { $valid = $false }
+            if (-not $valid) { throw 'The owned extension startup or protocol validation failed.' }
+            if (-not (Invoke-GW2CitadelPatcher2CompatibilityPromotion -Manifest $manifest -GameBuild $GameBuild -GamePath $gameRoot -InstallRoot $install -CompatibilityStatePath $validatedCompatibilityPath)) {
+                throw 'The installed owned extension did not pass the Patcher 2 compatibility validation gate.'
+            }
+            $journal.compatibility.publishedSha256 = Get-GW2CitadelFileSha256Strict -Path $validatedCompatibilityPath
+            Add-GW2CitadelMigrationOperation -Journal $journal -Kind 'Validate' -Source $extensionTarget -Destination 'x64 startup exports and companion protocol 2' -Sha256 ([string]$extensionAsset.sha256)
+            Write-GW2CitadelDurableJson -Path $journalPath -Value $journal
+
+            Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
+            foreach ($entry in $legacyEntries) {
+                Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
+                if ((Get-FileHash -LiteralPath $entry.source -Algorithm SHA256).Hash -cne [string]$entry.sha256) {
+                    throw "A legacy provider changed after its backup: $($entry.name)"
+                }
+                Move-GW2CitadelMigrationAtomically -Journal $journal -Kind 'Disable' -Source $entry.source -Destination $entry.disabled -ProcessIdentityAction $ProcessIdentityAction -BeforeAtomicMoveAction $BeforeAtomicMoveAction -AfterAtomicMoveAction $AfterAtomicMoveAction
+            }
+
+            Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
+            if ($compatibilityExisted) {
+                Move-GW2CitadelMigrationAtomically -Journal $journal -Kind 'Install' -Source $CompatibilityStatePath -Destination $journal.compatibility.priorHolding -ProcessIdentityAction $ProcessIdentityAction -BeforeAtomicMoveAction $BeforeAtomicMoveAction -AfterAtomicMoveAction $AfterAtomicMoveAction
+            }
+            Move-GW2CitadelMigrationAtomically -Journal $journal -Kind 'Install' -Source $validatedCompatibilityPath -Destination $CompatibilityStatePath -ProcessIdentityAction $ProcessIdentityAction -BeforeAtomicMoveAction $BeforeAtomicMoveAction -AfterAtomicMoveAction $AfterAtomicMoveAction
+            $journal.status = 'Committed'
+            $journal.pendingOperation = $null
+            $journal.committedUtc = [datetime]::UtcNow.ToString('o')
+            Write-GW2CitadelDurableJson -Path $journalPath -Value $journal
+            return [pscustomobject]@{ Status = 'Committed'; MigrationRoot = $migrationRoot; JournalPath = $journalPath }
+        }
+        catch {
+            $migrationFailure = $_
+            try {
+                Restore-Patcher2Migration -JournalPath $journalPath -GamePath $gameRoot -UpdaterRoot $updater | Out-Null
+            }
+            catch {
+                throw "Simplify installation failed and rollback was incomplete: $($_.Exception.Message). Original error: $($migrationFailure.Exception.Message) $($migrationFailure.InvocationInfo.PositionMessage)"
+            }
+            throw $migrationFailure
+        }
+    }
+    finally {
+        # A downloaded source is outside the active add-on directory. Preserve it
+        # as recovery evidence rather than deleting migration-related bytes.
+        if ($migrationMutex) { $migrationMutex.Dispose() }
+    }
 }
 
 function Get-GW2CitadelOfficialGameBuild {
@@ -2886,6 +3470,7 @@ if (-not $LibraryMode) {
         try {
             $recoveryDataRoot = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'GW2Citadel'
             Recover-GW2CitadelIncompleteTransaction -JournalPath (Join-Path $updaterRoot 'backups\active-transaction.json') -InstallRoot $InstallRoot -DataRoot $recoveryDataRoot -UpdaterRoot $updaterRoot -PublicKeyPath $PublicKeyPath | Format-List | Out-Host
+            Recover-Patcher2Migrations -GamePath $GamePath -UpdaterRoot $updaterRoot
         }
         finally { $mutex.Dispose() }
         if (-not [string]::IsNullOrWhiteSpace($RelaunchPath)) {
@@ -2895,6 +3480,28 @@ if (-not $LibraryMode) {
             }
             Start-Process -FilePath $expectedRelaunch -WorkingDirectory $InstallRoot | Out-Null
         }
+    }
+    elseif ($SimplifyInstallation) {
+        $resolvedGamePath = Find-Gw2Path $GamePath
+        if (-not $resolvedGamePath -or -not (Test-Path -LiteralPath (Join-Path $resolvedGamePath 'Gw2-64.exe') -PathType Leaf)) {
+            throw 'Guild Wars 2 was not found for simplify-installation migration.'
+        }
+        if ($WaitForProcessId -gt 0) {
+            Wait-GW2CitadelClosedInstallWindow -ProcessId $WaitForProcessId
+        }
+        $migrationArguments = @{
+            GamePath = $resolvedGamePath
+            InstallRoot = $InstallRoot
+            UpdaterRoot = if ([string]::IsNullOrWhiteSpace($UpdaterRoot)) { Get-GW2CitadelUpdaterRoot } else { [IO.Path]::GetFullPath($UpdaterRoot) }
+            PublicKeyPath = $PublicKeyPath
+            GameBuild = [string](Get-GW2CitadelOfficialGameBuild)
+            CompatibilityStatePath = $CompatibilityStatePath
+        }
+        if ($Patcher2ManifestPath) {
+            $migrationArguments.ManifestPath = $Patcher2ManifestPath
+            $migrationArguments.SignaturePath = if ($Patcher2SignaturePath) { $Patcher2SignaturePath } else { "$Patcher2ManifestPath.sig" }
+        }
+        Invoke-Patcher2Migration @migrationArguments | Format-List | Out-Host
     }
     elseif ($RunProductionUpdateCheck) {
         $resolvedGamePath = Find-Gw2Path $GamePath

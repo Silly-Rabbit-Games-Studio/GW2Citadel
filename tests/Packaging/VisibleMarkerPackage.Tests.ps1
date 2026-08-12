@@ -75,6 +75,316 @@ function Set-TestCompatibilitySource {
     }
 }
 
+function Write-TestSignedMigrationManifest {
+    param(
+        [Parameter(Mandatory = $true)]$Manifest,
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+
+    $keyName = 'GW2Citadel-VisibleMarker-Preview-P256'
+    $provider = [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
+    if (-not [Security.Cryptography.CngKey]::Exists($keyName, $provider)) {
+        throw "The existing preview signing test fixture is unavailable: $keyName"
+    }
+    $Manifest.signature.detachedSignature = [IO.Path]::GetFileName("$Path.sig")
+    $Manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $Path -Encoding UTF8
+    $key = [Security.Cryptography.CngKey]::Open($keyName, $provider)
+    try {
+        $signer = New-Object Security.Cryptography.ECDsaCng($key)
+        try {
+            $signature = $signer.SignData([IO.File]::ReadAllBytes($Path), [Security.Cryptography.HashAlgorithmName]::SHA256)
+            [IO.File]::WriteAllBytes("$Path.sig", $signature)
+        }
+        finally { $signer.Dispose() }
+    }
+    finally { $key.Dispose() }
+}
+
+Describe 'Transactional simplify-installation migration' -Tag Migration {
+    function New-TestAddonMigrationCase {
+        param([Parameter(Mandatory = $true)][string]$Name)
+
+        $caseRoot = Join-Path $TestDrive $Name
+        $gameRoot = Join-Path $caseRoot 'game'
+        $installRoot = Join-Path $caseRoot 'install'
+        $updaterRoot = Join-Path $caseRoot 'updater'
+        $stagedExtension = Join-Path $caseRoot 'arcdps_gw2citadel.dll'
+        New-Item -ItemType Directory -Path $gameRoot, $installRoot, $updaterRoot -Force | Out-Null
+
+        New-TestProviderPe -Path (Join-Path $gameRoot 'Gw2-64.exe') -Exports @('fixture_entry')
+        New-TestProviderPe -Path (Join-Path $gameRoot 'd3d11.dll') -Exports @('D3D11CreateDevice')
+        New-TestProviderPe -Path $stagedExtension -Exports @('get_init_addr', 'get_release_addr')
+        Set-Content -LiteralPath (Join-Path $gameRoot 'arcdps_gw2citadel.dll') -Value 'prior owned extension bytes'
+        Set-Content -LiteralPath (Join-Path $installRoot 'GW2Citadel.exe') -Value 'owned companion bytes'
+
+        foreach ($namePart in @(
+            'arcdps_bridge.dll',
+            'arcdps_healing_stats.dll',
+            'd3d9_arcdps_table.dll',
+            'arcdps_unofficial_extras.dll')) {
+            Set-Content -LiteralPath (Join-Path $gameRoot $namePart) -Value "legacy bytes for $namePart"
+        }
+        foreach ($configName in @('arcdps_bridge.ini', 'arcdps_healing_stats.ini', 'arcdps_table.ini', 'arcdps_unofficial_extras.ini')) {
+            Set-Content -LiteralPath (Join-Path $gameRoot $configName) -Value "legacy configuration for $configName"
+        }
+        Set-Content -LiteralPath (Join-Path $gameRoot 'arcdps_bridge.dll.old') -Value 'lookalike backup'
+        Set-Content -LiteralPath (Join-Path $gameRoot 'my_arcdps_healing_stats.dll') -Value 'lookalike provider'
+
+        $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+        $manifest.published = $true
+        $manifest.dataClassification = 'ephemeral signed migration test evidence'
+        foreach ($asset in @($manifest.ownedAssets)) {
+            $source = if ($asset.name -ceq 'GW2Citadel.exe') {
+                Join-Path $installRoot 'GW2Citadel.exe'
+            }
+            else {
+                $stagedExtension
+            }
+            $asset.sha256 = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+            $asset.size = (Get-Item -LiteralPath $source).Length
+            $asset.compatibleGw2Build.minimum = 170001
+            $asset.compatibleGw2Build.maximum = 170001
+        }
+        $manifest | Add-Member -NotePropertyName compatibilityEvidence -NotePropertyValue @(
+            [pscustomobject]@{
+                gameBuild = '170001'
+                officialArcDpsSha256 = (Get-FileHash -LiteralPath (Join-Path $gameRoot 'd3d11.dll') -Algorithm SHA256).Hash
+                ownedExtensionSha256 = (Get-FileHash -LiteralPath $stagedExtension -Algorithm SHA256).Hash
+                companionProtocol = 2
+            }
+        ) -Force
+        $manifestPath = Join-Path $caseRoot 'migration-patcher2.json'
+        Write-TestSignedMigrationManifest -Manifest $manifest -Path $manifestPath
+
+        [pscustomobject]@{
+            CaseRoot = $caseRoot
+            GameRoot = $gameRoot
+            InstallRoot = $installRoot
+            UpdaterRoot = $updaterRoot
+            StagedExtension = $stagedExtension
+            ManifestPath = $manifestPath
+            SignaturePath = "$manifestPath.sig"
+        }
+    }
+
+    function Invoke-TestAddonMigration {
+        param(
+            [Parameter(Mandatory = $true)]$Case,
+            [switch]$SimulateValidationFailure,
+            [scriptblock]$ProcessIdentityAction = { @() },
+            [scriptblock]$WaitAction = { param($duration) },
+            [scriptblock]$ValidationAction,
+            [scriptblock]$BeforeAtomicMoveAction,
+            [scriptblock]$AfterAtomicMoveAction
+        )
+
+        $arguments = @{
+            GamePath = $Case.GameRoot
+            InstallRoot = $Case.InstallRoot
+            UpdaterRoot = $Case.UpdaterRoot
+            ManifestPath = $Case.ManifestPath
+            SignaturePath = $Case.SignaturePath
+            PublicKeyPath = $publicSigningKeyPath
+            GameBuild = '170001'
+            StagedExtensionPath = $Case.StagedExtension
+            ProcessIdentityAction = $ProcessIdentityAction
+            WaitAction = $WaitAction
+            SimulateValidationFailure = $SimulateValidationFailure
+        }
+        if ($ValidationAction) { $arguments.ValidationAction = $ValidationAction }
+        if ($BeforeAtomicMoveAction) { $arguments.BeforeAtomicMoveAction = $BeforeAtomicMoveAction }
+        if ($AfterAtomicMoveAction) { $arguments.AfterAtomicMoveAction = $AfterAtomicMoveAction }
+        Invoke-Patcher2Migration @arguments
+    }
+
+    It 'backs up and disables only the four exact legacy providers after owned extension validation' {
+        $case = New-TestAddonMigrationCase -Name 'migration-success'
+        $officialHash = (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'd3d11.dll') -Algorithm SHA256).Hash
+        $result = Invoke-TestAddonMigration -Case $case
+
+        $result.Status | Should Be 'Committed'
+        (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash | Should Be (Get-FileHash -LiteralPath $case.StagedExtension -Algorithm SHA256).Hash
+        foreach ($provider in @('arcdps_bridge.dll', 'arcdps_healing_stats.dll', 'd3d9_arcdps_table.dll', 'arcdps_unofficial_extras.dll')) {
+            (Test-Path -LiteralPath (Join-Path $case.GameRoot $provider)) | Should Be $false
+            (Test-Path -LiteralPath (Join-Path $result.MigrationRoot "backup\$provider")) | Should Be $true
+        }
+        foreach ($configName in @('arcdps_bridge.ini', 'arcdps_healing_stats.ini', 'arcdps_table.ini', 'arcdps_unofficial_extras.ini')) {
+            (Test-Path -LiteralPath (Join-Path $case.GameRoot $configName)) | Should Be $true
+            (Test-Path -LiteralPath (Join-Path $result.MigrationRoot "backup\configuration\$configName")) | Should Be $true
+        }
+        (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'd3d11.dll') -Algorithm SHA256).Hash | Should Be $officialHash
+        (Test-Path -LiteralPath (Join-Path $case.GameRoot 'arcdps_bridge.dll.old')) | Should Be $true
+        (Test-Path -LiteralPath (Join-Path $case.GameRoot 'my_arcdps_healing_stats.dll')) | Should Be $true
+        $journal = Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json
+        $journal.status | Should Be 'Committed'
+        [array]::IndexOf(@($journal.operations.kind), 'Validate') | Should BeLessThan ([array]::IndexOf(@($journal.operations.kind), 'Disable'))
+    }
+
+    It 'restores the complete prior layout when extension validation fails' {
+        $case = New-TestAddonMigrationCase -Name 'migration-validation-rollback'
+        $priorExtensionHash = (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash
+        $priorHashes = @{}
+        foreach ($provider in @('arcdps_bridge.dll', 'arcdps_healing_stats.dll', 'd3d9_arcdps_table.dll', 'arcdps_unofficial_extras.dll')) {
+            $priorHashes[$provider] = (Get-FileHash -LiteralPath (Join-Path $case.GameRoot $provider) -Algorithm SHA256).Hash
+        }
+
+        $failure = $null
+        try { Invoke-TestAddonMigration -Case $case -SimulateValidationFailure | Out-Null }
+        catch { $failure = $_ }
+
+        $failure.Exception.Message | Should Match 'validation'
+        $journal = Get-ChildItem -LiteralPath (Join-Path $case.UpdaterRoot 'migrations') -Recurse -Filter 'migration.json' | Select-Object -First 1
+        if ($journal) {
+            ((Get-Content -LiteralPath $journal.FullName -Raw | ConvertFrom-Json).status) | Should Be 'Recovered'
+        }
+        (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash | Should Be $priorExtensionHash
+        foreach ($provider in $priorHashes.Keys) {
+            (Get-FileHash -LiteralPath (Join-Path $case.GameRoot $provider) -Algorithm SHA256).Hash | Should Be $priorHashes[$provider]
+        }
+    }
+
+    It 'writes the durable pending operation before every same-volume move' {
+        $case = New-TestAddonMigrationCase -Name 'migration-write-ahead'
+        $script:observedWriteAhead = 0
+        $result = Invoke-TestAddonMigration -Case $case -BeforeAtomicMoveAction {
+            param($journalPath, $operation)
+            $journal = Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json
+            $journal.pendingOperation.source | Should Be $operation.Source
+            $journal.pendingOperation.destination | Should Be $operation.Destination
+            (Test-Path -LiteralPath $operation.Source) | Should Be $true
+            $script:observedWriteAhead++
+        }
+
+        $result.Status | Should Be 'Committed'
+        $script:observedWriteAhead | Should BeGreaterThan 4
+    }
+
+    It 'waits for active game processes and rejects a process that races validation' {
+        $case = New-TestAddonMigrationCase -Name 'migration-process-race'
+        $script:processWaits = 0
+        $script:validationReached = $false
+        $failure = $null
+        try {
+            Invoke-TestAddonMigration -Case $case `
+                -ProcessIdentityAction {
+                    if ($script:processWaits -eq 0) { return @('Gw2-64') }
+                    if ($script:validationReached) { return @('GW2Citadel') }
+                    return @()
+                } `
+                -WaitAction { param($duration) $script:processWaits++ } `
+                -ValidationAction { $script:validationReached = $true; return $true }
+        }
+        catch { $failure = $_ }
+
+        $failure.Exception.Message | Should Match 'process'
+        $script:processWaits | Should Be 1
+        foreach ($provider in @('arcdps_bridge.dll', 'arcdps_healing_stats.dll', 'd3d9_arcdps_table.dll', 'arcdps_unofficial_extras.dll')) {
+            (Test-Path -LiteralPath (Join-Path $case.GameRoot $provider)) | Should Be $true
+        }
+    }
+
+    It 'rolls back all changes after an interrupted provider move' {
+        $case = New-TestAddonMigrationCase -Name 'migration-interruption'
+        $priorExtensionHash = (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash
+        $script:disabledMoves = 0
+        $failure = $null
+        try {
+            Invoke-TestAddonMigration -Case $case -AfterAtomicMoveAction {
+                param($journalPath, $operation)
+                if ($operation.Kind -ceq 'Disable') {
+                    $script:disabledMoves++
+                    if ($script:disabledMoves -eq 2) { throw 'simulated migration interruption' }
+                }
+            }
+        }
+        catch { $failure = $_ }
+
+        $failure.Exception.Message | Should Match 'simulated migration interruption'
+        (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash | Should Be $priorExtensionHash
+        foreach ($provider in @('arcdps_bridge.dll', 'arcdps_healing_stats.dll', 'd3d9_arcdps_table.dll', 'arcdps_unofficial_extras.dll')) {
+            (Test-Path -LiteralPath (Join-Path $case.GameRoot $provider)) | Should Be $true
+        }
+    }
+
+    It 'recovers when interrupted after a write-ahead record but before its first move' {
+        $case = New-TestAddonMigrationCase -Name 'migration-before-first-move'
+        $priorExtensionHash = (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash
+        $script:beforeMoveInterrupted = $false
+        $failure = $null
+        try {
+            Invoke-TestAddonMigration -Case $case -BeforeAtomicMoveAction {
+                param($journalPath, $operation)
+                if (-not $script:beforeMoveInterrupted) {
+                    $script:beforeMoveInterrupted = $true
+                    throw 'simulated interruption before first move'
+                }
+            } | Out-Null
+        }
+        catch { $failure = $_ }
+
+        $failure.Exception.Message | Should Match 'simulated interruption before first move'
+        (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash | Should Be $priorExtensionHash
+        foreach ($provider in @('arcdps_bridge.dll', 'arcdps_healing_stats.dll', 'd3d9_arcdps_table.dll', 'arcdps_unofficial_extras.dll')) {
+            (Test-Path -LiteralPath (Join-Path $case.GameRoot $provider)) | Should Be $true
+        }
+        $journal = Get-ChildItem -LiteralPath (Join-Path $case.UpdaterRoot 'migrations') -Recurse -Filter 'migration.json' | Select-Object -First 1
+        ((Get-Content -LiteralPath $journal.FullName -Raw | ConvertFrom-Json).status) | Should Be 'Recovered'
+    }
+
+    It 'recovers a prepared journal left after all file moves and restores prior compatibility state' {
+        $case = New-TestAddonMigrationCase -Name 'migration-late-recovery'
+        $priorExtensionHash = (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash
+        $compatibilityState = Join-Path $case.UpdaterRoot 'compatibility.json'
+        $result = Invoke-TestAddonMigration -Case $case
+        (Test-Path -LiteralPath $compatibilityState) | Should Be $true
+        $journal = Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json
+        $journal.status = 'Prepared'
+        $journal | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $result.JournalPath -Encoding UTF8
+
+        Recover-Patcher2Migrations -GamePath $case.GameRoot -UpdaterRoot $case.UpdaterRoot
+
+        ((Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json).status) | Should Be 'Recovered'
+        (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash | Should Be $priorExtensionHash
+        (Test-Path -LiteralPath $compatibilityState) | Should Be $false
+        foreach ($provider in @('arcdps_bridge.dll', 'arcdps_healing_stats.dll', 'd3d9_arcdps_table.dll', 'arcdps_unofficial_extras.dll')) {
+            (Test-Path -LiteralPath (Join-Path $case.GameRoot $provider)) | Should Be $true
+        }
+    }
+
+    It 'refuses a locked exact provider and restores the prior extension without deleting files' {
+        $case = New-TestAddonMigrationCase -Name 'migration-locked-provider'
+        $priorExtensionHash = (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash
+        $lockedPath = Join-Path $case.GameRoot 'arcdps_bridge.dll'
+        $locked = [IO.File]::Open($lockedPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        $failure = $null
+        try {
+            try { Invoke-TestAddonMigration -Case $case | Out-Null }
+            catch { $failure = $_ }
+        }
+        finally { $locked.Dispose() }
+
+        $failure | Should Not Be $null
+        $journal = Get-ChildItem -LiteralPath (Join-Path $case.UpdaterRoot 'migrations') -Recurse -Filter 'migration.json' | Select-Object -First 1
+        if ($journal) {
+            ((Get-Content -LiteralPath $journal.FullName -Raw | ConvertFrom-Json).status) | Should Be 'Recovered'
+        }
+        (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash | Should Be $priorExtensionHash
+        foreach ($provider in @('arcdps_bridge.dll', 'arcdps_healing_stats.dll', 'd3d9_arcdps_table.dll', 'arcdps_unofficial_extras.dll')) {
+            (Test-Path -LiteralPath (Join-Path $case.GameRoot $provider)) | Should Be $true
+        }
+    }
+
+    It 'rejects unsigned or unpublished owned-extension evidence before creating a migration' {
+        $case = New-TestAddonMigrationCase -Name 'migration-signed-gate'
+        Add-Content -LiteralPath $case.ManifestPath -Value 'tampered'
+        $failure = $null
+        try { Invoke-TestAddonMigration -Case $case | Out-Null }
+        catch { $failure = $_ }
+        $failure.Exception.Message | Should Match 'sign'
+        (Test-Path -LiteralPath (Join-Path $case.UpdaterRoot 'migrations')) | Should Be $false
+    }
+}
+
 function New-TestPatcher2Decisions {
     param(
         [string]$GameBuild = '170001',

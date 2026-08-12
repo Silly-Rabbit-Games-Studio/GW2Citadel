@@ -4,6 +4,7 @@ using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Text.Json;
 
 namespace GW2Citadel.Updates;
 
@@ -311,8 +312,7 @@ public sealed class PowerShellUpdateStartupRecovery : IUpdateStartupRecovery
 
     public bool Recover()
     {
-        string journal = Path.Combine(_updaterRoot, "backups", "active-transaction.json");
-        if (!File.Exists(journal))
+        if (!HasIncompleteTransaction(_updaterRoot))
             return true;
         string script = Path.Combine(_baseDirectory, "GW2Citadel-Self-Repair.ps1");
         if (!File.Exists(script))
@@ -324,6 +324,46 @@ public sealed class PowerShellUpdateStartupRecovery : IUpdateStartupRecovery
             "-InstallRoot", _baseDirectory,
             "-WaitForProcessId", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture),
             "-RelaunchPath", executable);
+        return false;
+    }
+
+    public static bool HasIncompleteTransaction(string updaterRoot)
+    {
+        if (File.Exists(Path.Combine(updaterRoot, "backups", "active-transaction.json")))
+            return true;
+
+        string migrationsRoot = Path.Combine(updaterRoot, "migrations");
+        if (!Directory.Exists(migrationsRoot))
+            return false;
+        foreach (string migrationDirectory in Directory.EnumerateDirectories(
+            migrationsRoot,
+            "*",
+            SearchOption.TopDirectoryOnly))
+        {
+            var directory = new DirectoryInfo(migrationDirectory);
+            if ((directory.Attributes & FileAttributes.ReparsePoint) != 0)
+                return true;
+            string journalPath = Path.Combine(migrationDirectory, "migration.json");
+            if (!File.Exists(journalPath))
+                continue;
+            try
+            {
+                using JsonDocument journal = JsonDocument.Parse(File.ReadAllBytes(journalPath));
+                JsonElement root = journal.RootElement;
+                if (root.TryGetProperty("schemaVersion", out JsonElement schema) && schema.ValueKind == JsonValueKind.Number && schema.GetInt32() == 1 &&
+                    root.TryGetProperty("status", out JsonElement status) && status.ValueKind == JsonValueKind.String &&
+                    status.GetString() is "Prepared" or "RecoveryFailed")
+                    return true;
+            }
+            catch (JsonException)
+            {
+                return true;
+            }
+            catch (IOException)
+            {
+                return true;
+            }
+        }
         return false;
     }
 }

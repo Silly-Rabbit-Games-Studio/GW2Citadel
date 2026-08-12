@@ -92,6 +92,27 @@ public sealed class UpdateCoordinatorTests
     }
 
     [Fact]
+    public void StartupRecoveryFindsPreparedSimplifyMigrationButIgnoresHistory()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "gw2citadel-migration-recovery-" + Guid.NewGuid().ToString("N"));
+        string migration = Path.Combine(root, "migrations", "20260811T202122.000Z");
+        Directory.CreateDirectory(migration);
+        string journal = Path.Combine(migration, "migration.json");
+        try
+        {
+            File.WriteAllText(journal, "{\"schemaVersion\":1,\"status\":\"Committed\"}");
+            Assert.False(PowerShellUpdateStartupRecovery.HasIncompleteTransaction(root));
+
+            File.WriteAllText(journal, "{\"schemaVersion\":1,\"status\":\"Prepared\"}");
+            Assert.True(PowerShellUpdateStartupRecovery.HasIncompleteTransaction(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task CancelledPowerShellCheckWaitsUntilKilledProcessHasExited()
     {
         string root = Path.Combine(Path.GetTempPath(), "gw2citadel-update-test-" + Guid.NewGuid().ToString("N"));

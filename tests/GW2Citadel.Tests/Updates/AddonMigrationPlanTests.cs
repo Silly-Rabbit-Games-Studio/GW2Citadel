@@ -1,0 +1,73 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using Xunit;
+
+namespace GW2Citadel.Updates;
+
+public sealed class AddonMigrationPlanTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "GW2Citadel-plan-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public void PlanBacksUpOnlyExactLegacyProviderNamesAndNeverTouchesD3d11()
+    {
+        Directory.CreateDirectory(_root);
+        foreach (string name in AddonMigrationPlan.SupersededProviders)
+            File.WriteAllText(Path.Combine(_root, name), "legacy:" + name);
+        File.WriteAllText(Path.Combine(_root, "d3d11.dll"), "official arcDPS");
+        File.WriteAllText(Path.Combine(_root, "arcdps_bridge.dll.old"), "lookalike");
+        File.WriteAllText(Path.Combine(_root, "my_arcdps_healing_stats.dll"), "lookalike");
+
+        AddonMigrationPlan plan = AddonMigrationPlan.Create(
+            _root,
+            Path.Combine(_root, "local-data"),
+            new DateTimeOffset(2026, 8, 11, 20, 21, 22, TimeSpan.Zero));
+
+        MigrationOperation[] backups = plan.Operations
+            .Where(operation => operation.Kind == MigrationOperationKind.Backup)
+            .ToArray();
+        Assert.Equal(4, backups.Length);
+        Assert.All(backups, operation =>
+            Assert.Contains(Path.GetFileName(operation.Source), AddonMigrationPlan.SupersededProviders));
+        Assert.DoesNotContain(plan.Operations, operation =>
+            Path.GetFileName(operation.Source).Equals("d3d11.dll", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(plan.Operations, operation =>
+            Path.GetFileName(operation.Source).EndsWith(".old", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(plan.Operations, operation =>
+            Path.GetFileName(operation.Source).StartsWith("my_", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void PlanSnapshotsEachDetectedProviderHashAndAllTransactionalPhases()
+    {
+        Directory.CreateDirectory(_root);
+        string provider = Path.Combine(_root, "arcdps_bridge.dll");
+        File.WriteAllText(provider, "known legacy bridge bytes");
+        string expectedHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(provider)));
+
+        AddonMigrationPlan plan = AddonMigrationPlan.Create(
+            _root,
+            Path.Combine(_root, "local-data"),
+            new DateTimeOffset(2026, 8, 11, 20, 21, 22, TimeSpan.Zero));
+
+        MigrationOperation backup = Assert.Single(plan.Operations, operation =>
+            operation.Kind == MigrationOperationKind.Backup);
+        Assert.Equal(expectedHash, backup.Sha256);
+        Assert.Equal("20260811T202122.000Z", Path.GetFileName(plan.MigrationRoot));
+        Assert.Contains(plan.Operations, operation => operation.Kind == MigrationOperationKind.Install);
+        Assert.Contains(plan.Operations, operation => operation.Kind == MigrationOperationKind.Validate);
+        Assert.Contains(plan.Operations, operation => operation.Kind == MigrationOperationKind.Disable);
+        Assert.Contains(plan.Operations, operation => operation.Kind == MigrationOperationKind.Rollback);
+        Assert.True(
+            Array.IndexOf(plan.Operations.ToArray(), plan.Operations.First(operation => operation.Kind == MigrationOperationKind.Validate)) <
+            Array.IndexOf(plan.Operations.ToArray(), plan.Operations.First(operation => operation.Kind == MigrationOperationKind.Disable)));
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+            Directory.Delete(_root, recursive: true);
+    }
+}
