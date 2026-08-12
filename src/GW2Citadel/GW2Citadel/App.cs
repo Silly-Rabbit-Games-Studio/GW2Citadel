@@ -24,7 +24,7 @@ public class App : Application
 			return;
 		}
 
-		_combatSession = new OwnedProviderSession();
+		_combatSession = new OwnedProviderSession(_updates.CompatibilitySource);
 		var overlay = new OverlayWindow(_combatSession.Statistics);
 		MainWindow = overlay;
 		overlay.Show();

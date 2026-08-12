@@ -174,9 +174,15 @@ public sealed class UpdateApplicationLifetime
     private readonly IPendingInstallerLauncher _installer;
     private readonly IUpdateStartupRecovery _recovery;
     private readonly IAppInstallMutex _appInstallMutex;
+    private readonly Func<CompatibilityDecision> _compatibilityDecision;
 
     public UpdateApplicationLifetime(IUpdateCoordinator coordinator, IPendingInstallerLauncher installer)
-        : this(coordinator, installer, NoUpdateStartupRecovery.Instance, NoAppInstallMutex.Instance)
+        : this(
+            coordinator,
+            installer,
+            NoUpdateStartupRecovery.Instance,
+            NoAppInstallMutex.Instance,
+            () => CompatibilityDecision.ForUnknownBuild(0))
     {
     }
 
@@ -184,13 +190,17 @@ public sealed class UpdateApplicationLifetime
         IUpdateCoordinator coordinator,
         IPendingInstallerLauncher installer,
         IUpdateStartupRecovery recovery,
-        IAppInstallMutex appInstallMutex)
+        IAppInstallMutex appInstallMutex,
+        Func<CompatibilityDecision>? compatibilityDecision = null)
     {
         _coordinator = coordinator;
         _installer = installer;
         _recovery = recovery;
         _appInstallMutex = appInstallMutex;
+        _compatibilityDecision = compatibilityDecision ?? (() => CompatibilityDecision.ForUnknownBuild(0));
     }
+
+    public Func<CompatibilityDecision> CompatibilitySource => _compatibilityDecision;
 
     public bool Start()
     {
@@ -226,16 +236,20 @@ public sealed class UpdateApplicationLifetime
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "GW2Citadel",
             "Updater");
+        string compatibilityStatePath = Path.Combine(updaterRoot, "compatibility.json");
+        var compatibilityGate = new StartupCompatibilityGate(compatibilityStatePath);
         var runner = new PowerShellUpdateCheckRunner(
             baseDirectory,
             version,
-            Path.Combine(updaterRoot, "compatibility.json"));
+            compatibilityStatePath,
+            compatibilityGate);
         var cadence = new FixedUpdateCadence(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(20));
         return new UpdateApplicationLifetime(
             new UpdateCoordinator(runner, cadence),
             new PowerShellPendingInstallerLauncher(baseDirectory, Environment.ProcessId, version),
             new PowerShellUpdateStartupRecovery(baseDirectory, updaterRoot),
-            new FileAppInstallMutex(Path.Combine(updaterRoot, "app-install.lock")));
+            new FileAppInstallMutex(Path.Combine(updaterRoot, "app-install.lock")),
+            () => compatibilityGate.Current);
     }
 }
 
@@ -319,23 +333,30 @@ public sealed class PowerShellUpdateCheckRunner : IUpdateCheckRunner
     private readonly string _baseDirectory;
     private readonly string _version;
     private readonly string? _compatibilityStatePath;
+    private readonly StartupCompatibilityGate? _compatibilityGate;
 
     public PowerShellUpdateCheckRunner(
         string baseDirectory,
         string version,
-        string? compatibilityStatePath = null)
+        string? compatibilityStatePath = null,
+        StartupCompatibilityGate? compatibilityGate = null)
     {
         _baseDirectory = baseDirectory;
         _version = version;
         _compatibilityStatePath = compatibilityStatePath;
+        _compatibilityGate = compatibilityGate;
     }
 
     public async Task RunCheckAsync(CancellationToken cancellationToken)
     {
+        _compatibilityGate?.BeginCheck();
         string script = Path.Combine(_baseDirectory, "GW2Citadel-Self-Repair.ps1");
         string publicKey = Path.Combine(_baseDirectory, "trust", "visible-marker-preview-signing-public.cer");
         if (!File.Exists(script) || !File.Exists(publicKey))
+        {
+            _compatibilityGate?.FailCheck();
             return;
+        }
 
         var arguments = new System.Collections.Generic.List<string>
         {
@@ -350,18 +371,27 @@ public sealed class PowerShellUpdateCheckRunner : IUpdateCheckRunner
             arguments.Add(_compatibilityStatePath);
         }
 
-        using Process process = StartPowerShell(script, arguments.ToArray());
         try
         {
-            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            using Process process = StartPowerShell(script, arguments.ToArray());
+            try
+            {
+                await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                await TerminateAndWaitAsync(process, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                throw;
+            }
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException($"Update check exited with code {process.ExitCode}.");
+            _compatibilityGate?.PublishCompletedCheck();
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch
         {
-            await TerminateAndWaitAsync(process, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            _compatibilityGate?.FailCheck();
             throw;
         }
-        if (process.ExitCode != 0)
-            throw new InvalidOperationException($"Update check exited with code {process.ExitCode}.");
     }
 
     internal static async Task TerminateAndWaitAsync(Process process, TimeSpan timeout)

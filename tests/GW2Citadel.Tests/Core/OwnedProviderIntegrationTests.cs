@@ -153,6 +153,78 @@ public sealed class OwnedProviderIntegrationTests
     }
 
     [Theory]
+    [InlineData(ComponentState.Pending)]
+    [InlineData(ComponentState.Blocked)]
+    public async Task ConnectedSessionDisconnectsPromptlyWhenCompatibilityBecomesUnsafe(
+        ComponentState unsafeState)
+    {
+        string noncePath = WriteNonce();
+        string pipeName = $"GW2Citadel.Combat.v2.revocation.{Guid.NewGuid():N}";
+        var provider = new OwnedStatisticsProvider();
+        await using var client = new CitadelCombatClient(
+            pipeName, noncePath, TimeSpan.FromMilliseconds(100));
+        CompatibilityDecision compatible = CompatibleDecision();
+        CompatibilityDecision current = compatible;
+        await using var session = new OwnedProviderSession(
+            client,
+            provider,
+            TimeSpan.FromMilliseconds(50),
+            () => Volatile.Read(ref current),
+            ownsClient: false,
+            compatibilityPollInterval: TimeSpan.FromMilliseconds(10));
+        var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var compatibilityPending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var serverDisconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.StatusChanged += status =>
+        {
+            if (status == OwnedProviderStatus.Connected) connected.TrySetResult();
+            if (status == OwnedProviderStatus.CompatibilityPending) compatibilityPending.TrySetResult();
+        };
+
+        Task server = RunServerAsync(pipeName, async pipe =>
+        {
+            await ReadMessageAsync(pipe);
+            await WriteEnvelopeAsync(pipe, CombatMessageKind.Hello, "integration-1.0"u8.ToArray());
+            try
+            {
+                byte[] buffer = new byte[1];
+                int read = await pipe.ReadAsync(buffer).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+                if (read == 0) serverDisconnected.TrySetResult();
+            }
+            catch (IOException)
+            {
+                serverDisconnected.TrySetResult();
+            }
+        });
+
+        try
+        {
+            Assert.True(session.TryStart());
+            await connected.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Volatile.Write(ref current, compatible with
+            {
+                Extension = compatible.Extension with
+                {
+                    State = unsafeState,
+                    Reason = "Compatibility evidence was revoked.",
+                    CanRun = false
+                }
+            });
+
+            await compatibilityPending.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            await serverDisconnected.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal("Compatibility pending", provider.StatusText);
+            Assert.True(current.MumbleLink.CanRun);
+            Assert.True(current.ApiCache.CanRun);
+            await server.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally
+        {
+            File.Delete(noncePath);
+        }
+    }
+
+    [Theory]
     [InlineData(CombatConnectionStatus.Connected, "Connected")]
     [InlineData(CombatConnectionStatus.Missing, "Waiting for GW2Citadel extension")]
     [InlineData(CombatConnectionStatus.Rejected, "Compatibility pending")]

@@ -152,6 +152,187 @@ public sealed class UpdateCoordinatorTests
         }
     }
 
+    [Fact]
+    public async Task StartupGateKeepsStaleCompatibleStatePendingUntilFreshCheckPublishes()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "gw2citadel-update-test-" + Guid.NewGuid().ToString("N"));
+        string trust = Path.Combine(root, "trust");
+        Directory.CreateDirectory(trust);
+        string statePath = Path.Combine(root, "updater", "compatibility.json");
+        string fixturePath = Path.Combine(root, "fresh-compatible.json");
+        string startedPath = Path.Combine(root, "started.txt");
+        string releasePath = Path.Combine(root, "release.txt");
+        var store = new CompatibilityStore(statePath);
+        store.Save(CompatibleDecision("170000"));
+        await File.WriteAllTextAsync(fixturePath, JsonFor(CompatibleDecision("170001")));
+        string Escape(string path) => path.Replace("'", "''", StringComparison.Ordinal);
+        await File.WriteAllTextAsync(
+            Path.Combine(root, "GW2Citadel-Self-Repair.ps1"),
+            $"param([switch]$RunProductionUpdateCheck,[string]$CurrentVersion,[string]$InstallRoot,[string]$PublicKeyPath,[string]$CompatibilityStatePath) " +
+            $"[IO.File]::WriteAllText('{Escape(startedPath)}', 'started'); " +
+            $"while (-not (Test-Path -LiteralPath '{Escape(releasePath)}')) {{ Start-Sleep -Milliseconds 10 }}; " +
+            $"Copy-Item -LiteralPath '{Escape(fixturePath)}' -Destination $CompatibilityStatePath -Force");
+        await File.WriteAllTextAsync(
+            Path.Combine(trust, "visible-marker-preview-signing-public.cer"),
+            "test");
+        try
+        {
+            var gate = new StartupCompatibilityGate(statePath);
+            var runner = new PowerShellUpdateCheckRunner(root, "0.2.0-preview.13", statePath, gate);
+
+            Task run = runner.RunCheckAsync(CancellationToken.None);
+            while (!File.Exists(startedPath))
+                await Task.Delay(10).WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.False(gate.Current.CanRunCombat);
+            Assert.Equal(ComponentState.Pending, gate.Current.Extension.State);
+            await File.WriteAllTextAsync(releasePath, "release");
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.True(gate.Current.CanRunCombat);
+            Assert.Equal("170001", gate.Current.Gw2Build.ObservedVersion);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MissingOrFailedUpdateHelperNeverPublishesPriorCompatibleState()
+    {
+        foreach (bool helperExists in new[] { false, true })
+        {
+            string root = Path.Combine(Path.GetTempPath(), "gw2citadel-update-test-" + Guid.NewGuid().ToString("N"));
+            string statePath = Path.Combine(root, "updater", "compatibility.json");
+            Directory.CreateDirectory(Path.Combine(root, "trust"));
+            var store = new CompatibilityStore(statePath);
+            store.Save(CompatibleDecision("170000"));
+            if (helperExists)
+            {
+                await File.WriteAllTextAsync(
+                    Path.Combine(root, "GW2Citadel-Self-Repair.ps1"),
+                    "param([switch]$RunProductionUpdateCheck,[string]$CurrentVersion,[string]$InstallRoot,[string]$PublicKeyPath,[string]$CompatibilityStatePath) exit 9");
+                await File.WriteAllTextAsync(
+                    Path.Combine(root, "trust", "visible-marker-preview-signing-public.cer"),
+                    "test");
+            }
+            try
+            {
+                var gate = new StartupCompatibilityGate(statePath);
+                var runner = new PowerShellUpdateCheckRunner(root, "0.2.0-preview.13", statePath, gate);
+
+                if (helperExists)
+                    await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunCheckAsync(CancellationToken.None));
+                else
+                    await runner.RunCheckAsync(CancellationToken.None);
+
+                Assert.False(gate.Current.CanRunCombat);
+                Assert.Equal(ComponentState.Pending, gate.Current.Extension.State);
+                Assert.False(store.LoadOrPending(0).CanRunCombat);
+            }
+            finally
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task LaterCheckKeepsCompatibleStateUntilHelperPublishesChangedBuildPending()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "gw2citadel-update-test-" + Guid.NewGuid().ToString("N"));
+        string trust = Path.Combine(root, "trust");
+        Directory.CreateDirectory(trust);
+        string statePath = Path.Combine(root, "updater", "compatibility.json");
+        string compatibleFixture = Path.Combine(root, "compatible.json");
+        string pendingFixture = Path.Combine(root, "pending.json");
+        string startedPath = Path.Combine(root, "started.txt");
+        string publishPath = Path.Combine(root, "publish.txt");
+        string publishedPath = Path.Combine(root, "published.txt");
+        string releasePath = Path.Combine(root, "release.txt");
+        await File.WriteAllTextAsync(compatibleFixture, JsonFor(CompatibleDecision("170001")));
+        await File.WriteAllTextAsync(pendingFixture, JsonFor(CompatibilityDecision.ForUnknownBuild(170002)));
+        await File.WriteAllTextAsync(Path.Combine(trust, "visible-marker-preview-signing-public.cer"), "test");
+        string Escape(string path) => path.Replace("'", "''", StringComparison.Ordinal);
+        string scriptPath = Path.Combine(root, "GW2Citadel-Self-Repair.ps1");
+        Task? laterCheck = null;
+        try
+        {
+            await File.WriteAllTextAsync(
+                scriptPath,
+                $"param([switch]$RunProductionUpdateCheck,[string]$CurrentVersion,[string]$InstallRoot,[string]$PublicKeyPath,[string]$CompatibilityStatePath) " +
+                $"Copy-Item -LiteralPath '{Escape(compatibleFixture)}' -Destination $CompatibilityStatePath -Force");
+            var gate = new StartupCompatibilityGate(statePath);
+            var runner = new PowerShellUpdateCheckRunner(root, "0.2.0-preview.13", statePath, gate);
+            await runner.RunCheckAsync(CancellationToken.None);
+            Assert.True(gate.Current.CanRunCombat);
+
+            await File.WriteAllTextAsync(
+                scriptPath,
+                $"param([switch]$RunProductionUpdateCheck,[string]$CurrentVersion,[string]$InstallRoot,[string]$PublicKeyPath,[string]$CompatibilityStatePath) " +
+                $"[IO.File]::WriteAllText('{Escape(startedPath)}', 'started'); " +
+                $"while (-not (Test-Path -LiteralPath '{Escape(publishPath)}')) {{ Start-Sleep -Milliseconds 10 }}; " +
+                $"Copy-Item -LiteralPath '{Escape(pendingFixture)}' -Destination $CompatibilityStatePath -Force; " +
+                $"[IO.File]::WriteAllText('{Escape(publishedPath)}', 'published'); " +
+                $"while (-not (Test-Path -LiteralPath '{Escape(releasePath)}')) {{ Start-Sleep -Milliseconds 10 }}");
+            laterCheck = runner.RunCheckAsync(CancellationToken.None);
+            while (!File.Exists(startedPath))
+                await Task.Delay(10).WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.True(gate.Current.CanRunCombat);
+            await File.WriteAllTextAsync(publishPath, "publish");
+            while (!File.Exists(publishedPath))
+                await Task.Delay(10).WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.False(gate.Current.CanRunCombat);
+            Assert.Equal("170002", gate.Current.Gw2Build.ObservedVersion);
+            await File.WriteAllTextAsync(releasePath, "release");
+            await laterCheck.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            if (laterCheck is { IsCompleted: false })
+            {
+                await File.WriteAllTextAsync(releasePath, "release");
+                try { await laterCheck.WaitAsync(TimeSpan.FromSeconds(5)); }
+                catch { }
+            }
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static string JsonFor(CompatibilityDecision decision)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "gw2citadel-json-test-" + Guid.NewGuid().ToString("N"));
+        string path = Path.Combine(root, "compatibility.json");
+        try
+        {
+            new CompatibilityStore(path).Save(decision);
+            return File.ReadAllText(path);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static CompatibilityDecision CompatibleDecision(string gameBuild)
+    {
+        var checkedAt = new DateTimeOffset(2026, 8, 11, 15, 0, 0, TimeSpan.Zero);
+        ComponentDecision Compatible(string observed, string required) =>
+            new(ComponentState.Compatible, "Verified compatibility evidence.", observed, required, checkedAt, CanRun: true);
+        return new CompatibilityDecision(
+            Compatible(gameBuild, gameBuild),
+            Compatible("2026-08-11", "2026-08-11"),
+            Compatible("0.2.0-preview.13", "0.2.0-preview.13"),
+            Compatible("2", "2"),
+            Compatible("1", "1"),
+            Compatible("1", "1"),
+            Compatible("1", "1"),
+            Compatible("1", "1"));
+    }
+
     private sealed class ManualCadence : IUpdateCadence
     {
         private readonly SemaphoreSlim _ticks = new(0);

@@ -15,18 +15,19 @@ public sealed class OwnedProviderSession : IAsyncDisposable
     private readonly OwnedStatisticsProvider _statistics;
     private readonly TimeSpan _retryDelay;
     private readonly Func<CompatibilityDecision> _compatibilityDecision;
+    private readonly TimeSpan _compatibilityPollInterval;
     private readonly bool _ownsClient;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly object _lifecycleLock = new();
     private Task? _worker;
     private int _disposed;
 
-    public OwnedProviderSession()
+    public OwnedProviderSession(Func<CompatibilityDecision> compatibilityDecision)
         : this(
             new CitadelCombatClient(),
             new OwnedStatisticsProvider(),
             TimeSpan.FromSeconds(1),
-            DefaultCompatibilitySource(),
+            compatibilityDecision,
             ownsClient: true)
     {
     }
@@ -36,18 +37,22 @@ public sealed class OwnedProviderSession : IAsyncDisposable
         OwnedStatisticsProvider statistics,
         TimeSpan retryDelay,
         Func<CompatibilityDecision> compatibilityDecision,
-        bool ownsClient = true)
+        bool ownsClient = true,
+        TimeSpan? compatibilityPollInterval = null)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(statistics);
         ArgumentNullException.ThrowIfNull(compatibilityDecision);
         if (retryDelay <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(retryDelay));
+        if (compatibilityPollInterval is { } pollInterval && pollInterval <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(compatibilityPollInterval));
 
         _client = client;
         _statistics = statistics;
         _retryDelay = retryDelay;
         _compatibilityDecision = compatibilityDecision;
+        _compatibilityPollInterval = compatibilityPollInterval ?? TimeSpan.FromMilliseconds(250);
         _ownsClient = ownsClient;
         _client.EventReceived += OnEventReceived;
         _client.ConnectionChanged += OnConnectionChanged;
@@ -60,13 +65,13 @@ public sealed class OwnedProviderSession : IAsyncDisposable
         lock (_lifecycleLock)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            if (!CanRunCombat())
+            bool canRun = CanRunCombat();
+            if (!canRun)
             {
                 _statistics.SetStatus(OwnedProviderStatus.CompatibilityPending);
-                return false;
             }
             _worker ??= RunAsync(_lifetime.Token);
-            return true;
+            return canRun;
         }
     }
 
@@ -101,25 +106,46 @@ public sealed class OwnedProviderSession : IAsyncDisposable
             if (!CanRunCombat())
             {
                 _statistics.SetStatus(OwnedProviderStatus.CompatibilityPending);
-                break;
+                await Task.Delay(_compatibilityPollInterval, token).ConfigureAwait(false);
+                continue;
             }
-            CombatConnectResult result = await _client.ConnectOnceAsync(token).ConfigureAwait(false);
+            (CombatConnectResult result, bool compatibilityRevoked) =
+                await ConnectWhileCompatibleAsync(token).ConfigureAwait(false);
+            if (compatibilityRevoked)
+            {
+                _statistics.SetStatus(OwnedProviderStatus.CompatibilityPending);
+                continue;
+            }
             if (result.Status == CombatConnectionStatus.Cancelled) break;
             _statistics.SetStatus(StatusFor(result.Status));
             await Task.Delay(_retryDelay, token).ConfigureAwait(false);
         }
     }
 
+    private async Task<(CombatConnectResult Result, bool CompatibilityRevoked)> ConnectWhileCompatibleAsync(
+        CancellationToken token)
+    {
+        using var connection = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task<CombatConnectResult> connect = _client.ConnectOnceAsync(connection.Token);
+        while (!connect.IsCompleted)
+        {
+            Task poll = Task.Delay(_compatibilityPollInterval, token);
+            if (await Task.WhenAny(connect, poll).ConfigureAwait(false) == connect)
+                break;
+            await poll.ConfigureAwait(false);
+            if (!CanRunCombat())
+            {
+                connection.Cancel();
+                return (await connect.ConfigureAwait(false), CompatibilityRevoked: true);
+            }
+        }
+        return (await connect.ConfigureAwait(false), CompatibilityRevoked: false);
+    }
+
     private bool CanRunCombat()
     {
         try { return _compatibilityDecision().CanRunCombat; }
         catch { return false; }
-    }
-
-    private static Func<CompatibilityDecision> DefaultCompatibilitySource()
-    {
-        CompatibilityStore store = CompatibilityStore.CreateDefault();
-        return () => store.LoadOrPending(0);
     }
 
     private void OnEventReceived(NormalizedCombatEvent record) => _statistics.Apply(record);
