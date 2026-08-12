@@ -127,6 +127,34 @@ function New-TestArcDpsConsentProof {
     }
 }
 
+function Write-TestVerifiedOwnedParentManifest {
+    param(
+        [Parameter(Mandatory = $true)][string]$UpdaterRoot,
+        [Parameter(Mandatory = $true)][string]$ParentPath
+    )
+
+    $root = Join-Path $UpdaterRoot 'verified-owned-manifest'
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    $path = Join-Path $root 'manifest.json'
+    $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+    $manifest.published = $true
+    $client = @($manifest.ownedAssets | Where-Object { $_.name -ceq 'GW2Citadel.exe' }) | Select-Object -First 1
+    $extension = @($manifest.ownedAssets | Where-Object { $_.name -ceq 'arcdps_gw2citadel.dll' }) | Select-Object -First 1
+    $client.sha256 = (Get-FileHash -LiteralPath $ParentPath -Algorithm SHA256).Hash
+    $client.size = (Get-Item -LiteralPath $ParentPath).Length
+    $client.compatibleGw2Build.minimum = 170001
+    $client.compatibleGw2Build.maximum = 170001
+    $extension.compatibleGw2Build.minimum = 170001
+    $extension.compatibleGw2Build.maximum = 170001
+    $manifest | Add-Member -NotePropertyName compatibilityEvidence -NotePropertyValue @([pscustomobject]@{
+        gameBuild = '170001'
+        officialArcDpsSha256 = ('A' * 64)
+        ownedExtensionSha256 = [string]$extension.sha256
+        companionProtocol = 2
+    }) -Force
+    Write-TestSignedMigrationManifest -Manifest $manifest -Path $path
+}
+
 Describe 'Official arcDPS one-time helper consent boundary' -Tag UpdateConsent {
     BeforeEach {
         Mock Assert-GW2CitadelPendingAuthorization { return $null }
@@ -167,34 +195,84 @@ Describe 'Official arcDPS one-time helper consent boundary' -Tag UpdateConsent {
         $output = (Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue)
 
         $process.ExitCode | Should Not Be 0
-        ($output | Out-String) | Should Match 'explicit one-time confirmation'
+        ($output | Out-String) | Should Match 'live explicit confirmation'
         (Test-Path -LiteralPath $script:consentTarget) | Should Be $false
         $result = Get-Content -LiteralPath (Join-Path $script:consentUpdater 'last-update-result.json') -Raw | ConvertFrom-Json
         $result.kind | Should Be 'ActionRequired'
         $result.acknowledged | Should Be $false
     }
 
-    It 'rejects a replaced pending plan and consumes the attempted proof' {
+    It 'refuses forged legacy JSON and command-line proof arguments' {
         $proof = New-TestArcDpsConsentProof -PendingPlanPath $script:consentPlan -UpdaterRoot $script:consentUpdater
-        Add-Content -LiteralPath $script:consentPlan -Value ' '
+        $stdout = Join-Path $script:consentUpdater 'forged.stdout.txt'
+        $stderr = Join-Path $script:consentUpdater 'forged.stderr.txt'
+        $process = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+            '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $repairScript,
+            '-InstallPendingUpdate', '-PendingPlanPath', $script:consentPlan,
+            '-CurrentVersion', '0.2.0-preview.4', '-InstallRoot', $script:consentInstall,
+            '-ArcDpsConsentPath', $proof.Path, '-ArcDpsConsentSha256', $proof.Sha256,
+            '-ArcDpsConsentNonce', $proof.Nonce
+        ) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
 
-        { Install-GW2CitadelPendingUpdate -PendingPlanPath $script:consentPlan -CurrentVersion '0.2.0-preview.4' -InstallRoot $script:consentInstall -DataRoot $script:consentData -RunningProcessNames @() -ArcDpsConsentPath $proof.Path -ArcDpsConsentSha256 $proof.Sha256 -ArcDpsConsentNonce $proof.Nonce } | Should Throw
-
-        (Test-Path -LiteralPath $proof.Path) | Should Be $false
+        $process.ExitCode | Should Not Be 0
         (Test-Path -LiteralPath $script:consentTarget) | Should Be $false
     }
 
-    It 'atomically consumes proof before mutation and refuses replay or identical-plan reappearance' {
-        Mock Install-GW2CitadelProviderSet { throw 'injected failure after consent consumption' }
-        $original = Get-Content -LiteralPath $script:consentPlan -Raw
-        $proof = New-TestArcDpsConsentProof -PendingPlanPath $script:consentPlan -UpdaterRoot $script:consentUpdater
+    It 'rejects a real helper whose operating-system parent is not GW2Citadel.exe' {
+        $stdout = Join-Path $script:consentUpdater 'wrong-parent.stdout.txt'
+        $stderr = Join-Path $script:consentUpdater 'wrong-parent.stderr.txt'
+        $pipeName = "GW2Citadel.UpdateConsent.$PID.$('A' * 48)"
+        $process = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+            '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $repairScript,
+            '-InstallPendingUpdate', '-PendingPlanPath', $script:consentPlan,
+            '-CurrentVersion', '0.2.0-preview.4', '-InstallRoot', $script:consentInstall,
+            '-WaitForProcessId', $PID, '-ArcDpsConsentPipeName', $pipeName
+        ) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        $output = (Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue)
 
-        { Install-GW2CitadelPendingUpdate -PendingPlanPath $script:consentPlan -CurrentVersion '0.2.0-preview.4' -InstallRoot $script:consentInstall -DataRoot $script:consentData -RunningProcessNames @() -ArcDpsConsentPath $proof.Path -ArcDpsConsentSha256 $proof.Sha256 -ArcDpsConsentNonce $proof.Nonce } | Should Throw
-        (Test-Path -LiteralPath $proof.Path) | Should Be $false
-
-        Set-Content -LiteralPath $script:consentPlan -Value $original -NoNewline
-        { Install-GW2CitadelPendingUpdate -PendingPlanPath $script:consentPlan -CurrentVersion '0.2.0-preview.4' -InstallRoot $script:consentInstall -DataRoot $script:consentData -RunningProcessNames @() -ArcDpsConsentPath $proof.Path -ArcDpsConsentSha256 $proof.Sha256 -ArcDpsConsentNonce $proof.Nonce } | Should Throw
+        $process.ExitCode | Should Not Be 0
+        ($output | Out-String) | Should Match 'not the installed GW2Citadel executable'
+        (Test-Path -LiteralPath $script:consentTarget) | Should Be $false
     }
+
+    It 'durably records a nonce as spent and rejects copied replay for identical plan bytes' {
+        $nonce = '9' * 64
+        $planSha256 = (Get-FileHash -LiteralPath $script:consentPlan -Algorithm SHA256).Hash
+
+        Add-GW2CitadelSpentArcDpsAuthorization -UpdaterRoot $script:consentUpdater -PlanSha256 $planSha256 -Nonce $nonce
+        $ledger = Get-Content -LiteralPath (Join-Path $script:consentUpdater 'official-arcdps-spent.json') -Raw | ConvertFrom-Json
+        @($ledger.entries | Where-Object { $_.nonce -ceq $nonce }).Count | Should Be 1
+
+        { Add-GW2CitadelSpentArcDpsAuthorization -UpdaterRoot $script:consentUpdater -PlanSha256 $planSha256 -Nonce $nonce } | Should Throw
+    }
+
+    It 'does not expose a scriptblock authorization bypass to library callers' {
+        $forged = { param($planSha256) [pscustomobject]@{ PlanSha256 = $planSha256; Nonce = ('7' * 64) } }
+
+        { Install-GW2CitadelPendingUpdate -PendingPlanPath $script:consentPlan -CurrentVersion '0.2.0-preview.4' -InstallRoot $script:consentInstall -DataRoot $script:consentData -RunningProcessNames @() -LiveAuthorizationAction $forged } | Should Throw
+        (Test-Path -LiteralPath (Join-Path $script:consentUpdater 'official-arcdps-spent.json')) | Should Be $false
+    }
+
+    It 'rejects a wrong operating-system parent even with a signed owned manifest' {
+        $parentPath = Join-Path $script:consentInstall 'GW2Citadel.exe'
+        Set-Content -LiteralPath $parentPath -Value 'verified parent bytes'
+        Write-TestVerifiedOwnedParentManifest -UpdaterRoot $script:consentUpdater -ParentPath $parentPath
+        Mock Get-CimInstance { [pscustomobject]@{ ParentProcessId = 7711 } }
+
+        { Assert-GW2CitadelVerifiedInstallerParent -InstallRoot $script:consentInstall -UpdaterRoot $script:consentUpdater -ExpectedParentProcessId 8822 -PublicKeyPath $publicSigningKeyPath } | Should Throw
+    }
+
+    It 'rejects parent bytes that no longer match the signed owned manifest' {
+        $parentPath = Join-Path $script:consentInstall 'GW2Citadel.exe'
+        Set-Content -LiteralPath $parentPath -Value 'verified parent bytes'
+        Write-TestVerifiedOwnedParentManifest -UpdaterRoot $script:consentUpdater -ParentPath $parentPath
+        Add-Content -LiteralPath $parentPath -Value 'tampered'
+        Mock Get-CimInstance { [pscustomobject]@{ ParentProcessId = 7711 } }
+        Mock Get-Process { [pscustomobject]@{ Path = $parentPath } }
+
+        { Assert-GW2CitadelVerifiedInstallerParent -InstallRoot $script:consentInstall -UpdaterRoot $script:consentUpdater -ExpectedParentProcessId 7711 -PublicKeyPath $publicSigningKeyPath } | Should Throw
+    }
+
 }
 
 Describe 'Transactional simplify-installation migration' -Tag Migration {

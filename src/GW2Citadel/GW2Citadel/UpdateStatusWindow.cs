@@ -19,6 +19,8 @@ public sealed class UpdateStatusWindow : Window
     private readonly Button _action;
     private readonly DispatcherTimer _refreshTimer;
     private UpdateNotification? _shown;
+    private UpdateNotification? _toastShown;
+    private bool _toastShowsResult;
     private Window? _map;
 
     public UpdateStatusWindow(UpdateNotificationMonitor monitor)
@@ -97,8 +99,10 @@ public sealed class UpdateStatusWindow : Window
         };
         dismiss.Click += (_, _) =>
         {
-            _monitor.AcknowledgeCurrentResult();
+            if (_toastShowsResult)
+                _monitor.AcknowledgeCurrentResult();
             _toast.Visibility = Visibility.Collapsed;
+            _toastShowsResult = false;
             RefreshStatus();
         };
         AutomationProperties.SetLiveSetting(_toastMessage, AutomationLiveSetting.Polite);
@@ -134,18 +138,20 @@ public sealed class UpdateStatusWindow : Window
     public void RefreshStatus()
     {
         UpdateNotification current = _monitor.Current;
-        bool transitioned = ShouldShowTransition(
-            _shown,
-            current,
-            _monitor.HasUnacknowledgedResult);
+        UpdateNotification? result = _monitor.CurrentResult;
+        UpdateNotification? transition = SelectTransition(_shown, current, result);
         _persistentTitle.Text = current.Title;
         _persistentMessage.Text = current.Message;
         _action.Visibility = current.RequiresConfirmation ? Visibility.Visible : Visibility.Collapsed;
-        if (transitioned)
+        if (transition is not null &&
+            (_toast.Visibility != Visibility.Visible ||
+             !string.Equals(_toastShown?.Identity, transition.Identity, StringComparison.Ordinal)))
         {
-            _toastTitle.Text = current.Title;
-            _toastMessage.Text = current.Message;
+            _toastTitle.Text = transition.Title;
+            _toastMessage.Text = transition.Message;
             _toast.Visibility = Visibility.Visible;
+            _toastShown = transition;
+            _toastShowsResult = result is not null;
         }
         _shown = current;
         SizeToContent = SizeToContent.Height;
@@ -157,6 +163,12 @@ public sealed class UpdateStatusWindow : Window
         UpdateNotification current,
         bool hasUnacknowledgedResult = false) =>
         UpdateNotificationTransition.ShouldToast(previous, current, hasUnacknowledgedResult);
+
+    public static UpdateNotification? SelectTransition(
+        UpdateNotification? previousPersistent,
+        UpdateNotification persistent,
+        UpdateNotification? durableResult) =>
+        durableResult ?? (UpdateNotificationTransition.ShouldToast(previousPersistent, persistent) ? persistent : null);
 
     private void ConfirmOfficialArcDps(object sender, RoutedEventArgs e)
     {

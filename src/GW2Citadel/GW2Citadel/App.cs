@@ -27,7 +27,8 @@ public class App : Application
 		_combatSession = new OwnedProviderSession(_updates.CompatibilitySource);
 		var updateNotifications = UpdateNotificationMonitor.CreateDefault(
 			_updates.CompatibilitySource,
-			GameDetector.IsRunning);
+			GameDetector.IsRunning,
+			_updates.OfficialArcDpsConfirmation);
 		var overlay = new OverlayWindow(_combatSession.Statistics, updateNotifications);
 		MainWindow = overlay;
 		overlay.Show();

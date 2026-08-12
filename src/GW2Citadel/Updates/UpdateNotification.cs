@@ -95,19 +95,19 @@ public static class UpdateNotificationTransition
         (previous is null && hasUnacknowledgedResult);
 }
 
-public sealed record OfficialArcDpsProof(string Path, string Sha256, string Nonce);
+public sealed record LiveArcDpsAuthorization(string PlanSha256, string Nonce, string Challenge);
 
 public sealed class OfficialArcDpsConfirmation
 {
     private const string ArcDpsProviderName = "arcDPS";
     private readonly string _pendingPlanPath;
-    private readonly string _confirmationPath;
+    private readonly object _sync = new();
+    private PendingAuthorization? _authorization;
 
     public OfficialArcDpsConfirmation(string pendingPlanPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pendingPlanPath);
         _pendingPlanPath = Path.GetFullPath(pendingPlanPath);
-        _confirmationPath = _pendingPlanPath + ".official-arcdps-confirmation.json";
     }
 
     public bool RequiresAuthorization
@@ -141,122 +141,73 @@ public sealed class OfficialArcDpsConfirmation
 
     public bool CanInstallPendingUpdate => !RequiresAuthorization || IsAuthorized();
 
-    public OfficialArcDpsProof Authorize()
+    public void Authorize()
     {
         if (!RequiresAuthorization)
             throw new InvalidOperationException("The pending update does not contain an official arcDPS replacement.");
-
-        string planSha256 = GetPendingPlanSha256();
-        string? directory = Path.GetDirectoryName(_confirmationPath);
-        if (string.IsNullOrWhiteSpace(directory))
-            throw new InvalidOperationException("The arcDPS confirmation requires a private updater directory.");
-        Directory.CreateDirectory(directory);
-        if (TryGetProof(out OfficialArcDpsProof? prior) && File.Exists(prior!.Path))
-            File.Delete(prior.Path);
-
-        string nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        string proofRoot = Path.Combine(directory, "official-arcdps-consents");
-        Directory.CreateDirectory(proofRoot);
-        string proofPath = Path.Combine(proofRoot, nonce + ".json");
-        WriteJsonDurably(
-            proofPath,
-            new ConfirmationDocument(2, planSha256, nonce, DateTimeOffset.UtcNow));
-        var proof = new OfficialArcDpsProof(
-            proofPath,
-            Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(proofPath))),
-            nonce);
-        try
-        {
-            WriteJsonDurably(_confirmationPath, proof);
-            return proof;
-        }
-        catch
-        {
-            if (File.Exists(proofPath))
-                File.Delete(proofPath);
-            throw;
-        }
+        lock (_sync)
+            _authorization = new PendingAuthorization(
+                GetPendingPlanSha256(),
+                Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
     }
 
-    public bool TryGetProof(out OfficialArcDpsProof? proof)
+    public bool TryConsumeForHandshake(
+        string planSha256,
+        string challenge,
+        out LiveArcDpsAuthorization? authorization)
     {
-        proof = null;
-        if (!RequiresAuthorization || !File.Exists(_confirmationPath))
+        authorization = null;
+        PendingAuthorization? pending;
+        lock (_sync)
+        {
+            pending = _authorization;
+            _authorization = null;
+        }
+        if (pending is null || string.IsNullOrWhiteSpace(challenge))
             return false;
         try
         {
-            OfficialArcDpsProof? candidate = JsonSerializer.Deserialize<OfficialArcDpsProof>(
-                File.ReadAllBytes(_confirmationPath),
-                JsonOptions);
-            if (candidate is null ||
-                !File.Exists(candidate.Path) ||
-                candidate.Nonce.Length != 64 ||
-                candidate.Sha256.Length != 64 ||
-                !string.Equals(
-                    Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(candidate.Path))),
-                    candidate.Sha256,
-                    StringComparison.Ordinal))
+            string currentPlanSha256 = GetPendingPlanSha256();
+            if (!string.Equals(pending.PlanSha256, planSha256, StringComparison.Ordinal) ||
+                !string.Equals(currentPlanSha256, planSha256, StringComparison.Ordinal))
                 return false;
-            ConfirmationDocument? confirmation = JsonSerializer.Deserialize<ConfirmationDocument>(
-                File.ReadAllBytes(candidate.Path),
-                JsonOptions);
-            if (confirmation is not { SchemaVersion: 2 } ||
-                !string.Equals(confirmation.Nonce, candidate.Nonce, StringComparison.Ordinal) ||
-                !string.Equals(confirmation.PendingPlanSha256, GetPendingPlanSha256(), StringComparison.Ordinal))
-                return false;
-            proof = candidate;
+            authorization = new LiveArcDpsAuthorization(planSha256, pending.Nonce, challenge);
             return true;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             return false;
         }
     }
 
-    public bool IsAuthorized() => TryGetProof(out _);
+    public bool IsAuthorized()
+    {
+        lock (_sync)
+        {
+            if (_authorization is null)
+                return false;
+            try
+            {
+                if (string.Equals(_authorization.PlanSha256, GetPendingPlanSha256(), StringComparison.Ordinal))
+                    return true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+            }
+            _authorization = null;
+            return false;
+        }
+    }
 
     private string GetPendingPlanSha256() =>
         Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(_pendingPlanPath)));
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-    };
-
-    private static void WriteJsonDurably<T>(string path, T value)
-    {
-        string directory = Path.GetDirectoryName(path)
-            ?? throw new InvalidOperationException("A durable confirmation needs a parent directory.");
-        Directory.CreateDirectory(directory);
-        string incoming = Path.Combine(directory, ".consent-" + Guid.NewGuid().ToString("N") + ".tmp");
-        try
-        {
-            using (var stream = new FileStream(
-                incoming, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
-            {
-                JsonSerializer.Serialize(stream, value, JsonOptions);
-                stream.Flush(flushToDisk: true);
-            }
-            File.Move(incoming, path, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(incoming))
-                File.Delete(incoming);
-        }
-    }
-
-    private sealed record ConfirmationDocument(
-        int SchemaVersion,
-        string PendingPlanSha256,
-        string Nonce,
-        DateTimeOffset ConfirmedAt);
+    private sealed record PendingAuthorization(string PlanSha256, string Nonce);
 }
 
-public interface IOfficialArcDpsProofInstallerLauncher : IPendingInstallerLauncher
+public interface ILiveOfficialArcDpsInstallerLauncher : IPendingInstallerLauncher
 {
-    void Launch(OfficialArcDpsProof proof);
+    void Launch(OfficialArcDpsConfirmation confirmation);
 }
 
 public sealed class ConfirmationGatedPendingInstallerLauncher : IPendingInstallerLauncher
@@ -276,9 +227,8 @@ public sealed class ConfirmationGatedPendingInstallerLauncher : IPendingInstalle
     {
         if (!_confirmation.RequiresAuthorization)
             _inner.Launch();
-        else if (_inner is IOfficialArcDpsProofInstallerLauncher proofLauncher &&
-            _confirmation.TryGetProof(out OfficialArcDpsProof? proof))
-            proofLauncher.Launch(proof!);
+        else if (_confirmation.IsAuthorized() && _inner is ILiveOfficialArcDpsInstallerLauncher liveLauncher)
+            liveLauncher.Launch(_confirmation);
     }
 }
 
@@ -288,23 +238,27 @@ public sealed class UpdateNotificationMonitor
     private readonly string _pendingPlanPath;
     private readonly Func<CompatibilityDecision> _compatibility;
     private readonly Func<bool> _isGameRunning;
+    private readonly OfficialArcDpsConfirmation _officialArcDpsConfirmation;
     private string? _currentResultId;
 
     public UpdateNotificationMonitor(
         string updaterRoot,
         Func<CompatibilityDecision> compatibility,
-        Func<bool>? isGameRunning = null)
+        Func<bool>? isGameRunning = null,
+        OfficialArcDpsConfirmation? officialArcDpsConfirmation = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(updaterRoot);
         _updaterRoot = Path.GetFullPath(updaterRoot);
         _pendingPlanPath = Path.Combine(_updaterRoot, "pending-update.json");
         _compatibility = compatibility ?? throw new ArgumentNullException(nameof(compatibility));
         _isGameRunning = isGameRunning ?? (() => false);
+        _officialArcDpsConfirmation = officialArcDpsConfirmation ?? new(_pendingPlanPath);
     }
 
     public static UpdateNotificationMonitor CreateDefault(
         Func<CompatibilityDecision> compatibility,
-        Func<bool>? isGameRunning = null)
+        Func<bool>? isGameRunning = null,
+        OfficialArcDpsConfirmation? officialArcDpsConfirmation = null)
     {
         string localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (string.IsNullOrWhiteSpace(localData))
@@ -312,10 +266,11 @@ public sealed class UpdateNotificationMonitor
         return new UpdateNotificationMonitor(
             Path.Combine(localData, "GW2Citadel", "Updater"),
             compatibility,
-            isGameRunning);
+            isGameRunning,
+            officialArcDpsConfirmation);
     }
 
-    public OfficialArcDpsConfirmation OfficialArcDpsConfirmation => new(_pendingPlanPath);
+    public OfficialArcDpsConfirmation OfficialArcDpsConfirmation => _officialArcDpsConfirmation;
 
     public bool HasUnacknowledgedResult => !string.IsNullOrWhiteSpace(_currentResultId);
 
@@ -325,10 +280,6 @@ public sealed class UpdateNotificationMonitor
         {
             try
             {
-                UpdateNotification? durableResult = ReadLastUpdateResult();
-                if (durableResult is not null)
-                    return durableResult;
-
                 UpdateNotification compatibility = UpdateNotification.ForCompatibility(_compatibility());
                 if (compatibility.Kind == UpdateNotificationKind.CompatibilityPending)
                     return compatibility;
@@ -368,29 +319,58 @@ public sealed class UpdateNotificationMonitor
         }
     }
 
+    public UpdateNotification? CurrentResult
+    {
+        get
+        {
+            try { return ReadLastUpdateResult(); }
+            catch (Exception error) when (
+                error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+            {
+                return UpdateNotification.ForActionRequired(
+                    "The last update result could not be verified. Review the updater log before retrying.");
+            }
+        }
+    }
+
     public void AcknowledgeCurrentResult()
     {
         if (string.IsNullOrWhiteSpace(_currentResultId))
             return;
         string path = Path.Combine(_updaterRoot, "last-update-result.json");
+        Directory.CreateDirectory(_updaterRoot);
+        using FileStream resultLock = AcquireResultLock();
         if (!File.Exists(path))
             return;
-        using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(path));
-        JsonElement root = document.RootElement;
-        if (!root.TryGetProperty("id", out JsonElement id) || id.GetString() != _currentResultId)
-            return;
-        var acknowledged = new
+        using (JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(path)))
         {
-            schemaVersion = 1,
-            id = _currentResultId,
-            kind = root.GetProperty("kind").GetString(),
-            title = root.GetProperty("title").GetString(),
-            message = root.GetProperty("message").GetString(),
-            occurredUtc = root.GetProperty("occurredUtc").GetString(),
-            acknowledged = true
-        };
-        WriteJsonDurably(path, acknowledged);
+            JsonElement root = document.RootElement;
+            if (!root.TryGetProperty("id", out JsonElement id) || id.GetString() != _currentResultId)
+                return;
+            var acknowledged = new
+            {
+                schemaVersion = 1,
+                id = _currentResultId,
+                kind = root.GetProperty("kind").GetString(),
+                title = root.GetProperty("title").GetString(),
+                message = root.GetProperty("message").GetString(),
+                occurredUtc = root.GetProperty("occurredUtc").GetString(),
+                acknowledged = true
+            };
+            WriteJsonDurably(path, acknowledged);
+        }
         _currentResultId = null;
+    }
+
+    private FileStream AcquireResultLock()
+    {
+        string lockPath = Path.Combine(_updaterRoot, "last-update-result.lock");
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (true)
+        {
+            try { return File.Open(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException) when (DateTime.UtcNow < deadline) { System.Threading.Thread.Sleep(20); }
+        }
     }
 
     private UpdateNotification? ReadLastUpdateResult()

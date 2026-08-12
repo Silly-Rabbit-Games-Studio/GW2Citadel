@@ -1,6 +1,8 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Threading.Tasks;
 using GW2Citadel.Updates;
 using Xunit;
 
@@ -36,7 +38,7 @@ public sealed class UpdateNotificationTests : IDisposable
     }
 
     [Fact]
-    public void OfficialArcDpsAuthorizationIsBoundToTheExactPendingPlan()
+    public void OfficialArcDpsAuthorizationLivesOnlyInTheConfirmingProcessAndExactPlan()
     {
         Directory.CreateDirectory(_root);
         string planPath = Path.Combine(_root, "pending-update.json");
@@ -45,30 +47,37 @@ public sealed class UpdateNotificationTests : IDisposable
 
         Assert.False(confirmation.IsAuthorized());
 
-        OfficialArcDpsProof proof = confirmation.Authorize();
+        confirmation.Authorize();
 
         Assert.True(confirmation.IsAuthorized());
-        Assert.Equal(64, proof.Sha256.Length);
-        Assert.Equal(64, proof.Nonce.Length);
+        Assert.False(new OfficialArcDpsConfirmation(planPath).IsAuthorized());
+        Assert.Empty(Directory.GetFiles(_root, "*confirmation*", SearchOption.AllDirectories));
         File.AppendAllText(planPath, " ");
+        Assert.False(confirmation.IsAuthorized());
+        File.WriteAllText(planPath, "{\"providerEntries\":[{\"name\":\"arcDPS\"}]}");
         Assert.False(confirmation.IsAuthorized());
     }
 
     [Fact]
-    public void EachExplicitConfirmationCreatesANewCryptographicNonce()
+    public void EveryHandshakeAttemptConsumesTheInMemoryAuthorization()
     {
         Directory.CreateDirectory(_root);
         string planPath = Path.Combine(_root, "pending-update.json");
         File.WriteAllText(planPath, "{\"providerEntries\":[{\"name\":\"arcDPS\"}]}");
         var confirmation = new OfficialArcDpsConfirmation(planPath);
 
-        OfficialArcDpsProof first = confirmation.Authorize();
-        OfficialArcDpsProof second = confirmation.Authorize();
+        confirmation.Authorize();
+        string planSha256 = Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(planPath)));
 
-        Assert.NotEqual(first.Nonce, second.Nonce);
-        Assert.NotEqual(first.Path, second.Path);
-        Assert.False(File.Exists(first.Path));
-        Assert.True(File.Exists(second.Path));
+        Assert.True(confirmation.TryConsumeForHandshake(planSha256, "challenge-1", out LiveArcDpsAuthorization? first));
+        Assert.NotNull(first);
+        Assert.Equal(64, first!.Nonce.Length);
+        Assert.False(confirmation.TryConsumeForHandshake(planSha256, "challenge-2", out _));
+
+        confirmation.Authorize();
+        Assert.True(confirmation.TryConsumeForHandshake(planSha256, "challenge-3", out LiveArcDpsAuthorization? second));
+        Assert.NotEqual(first.Nonce, second!.Nonce);
     }
 
     [Fact]
@@ -90,18 +99,63 @@ public sealed class UpdateNotificationTests : IDisposable
         string planPath = Path.Combine(_root, "pending-update.json");
         File.WriteAllText(planPath, "{\"providerEntries\":[{\"name\":\"arcDPS\"}]}");
         var inner = new RecordingInstaller();
+        var confirmation = new OfficialArcDpsConfirmation(planPath);
         var installer = new ConfirmationGatedPendingInstallerLauncher(
             inner,
-            new OfficialArcDpsConfirmation(planPath));
+            confirmation);
 
         installer.Launch();
         Assert.Equal(0, inner.LaunchCount);
 
-        new OfficialArcDpsConfirmation(planPath).Authorize();
+        confirmation.Authorize();
         installer.Launch();
         Assert.Equal(1, inner.LaunchCount);
-        Assert.NotNull(inner.Proof);
-        Assert.Equal(64, inner.Proof!.Nonce.Length);
+        Assert.Same(confirmation, inner.Confirmation);
+    }
+
+    [Fact]
+    public void LiveLauncherKeepsParentAliveThroughChallengeAndSpentAcknowledgement()
+    {
+        Directory.CreateDirectory(_root);
+        string planPath = Path.Combine(_root, "pending-update.json");
+        string markerPath = Path.Combine(_root, "handshake-complete.txt");
+        string donePath = Path.Combine(_root, "helper-exited.txt");
+        File.WriteAllText(planPath, "{\"providerEntries\":[{\"name\":\"arcDPS\"}]}");
+        string quotedPlan = planPath.Replace("'", "''", StringComparison.Ordinal);
+        string quotedMarker = markerPath.Replace("'", "''", StringComparison.Ordinal);
+        string quotedDone = donePath.Replace("'", "''", StringComparison.Ordinal);
+        File.WriteAllText(
+            Path.Combine(_root, "GW2Citadel-Self-Repair.ps1"),
+            $$"""
+            param([switch]$InstallPendingUpdate,[string]$CurrentVersion,[string]$InstallRoot,[int]$WaitForProcessId,[string]$ArcDpsConsentPipeName)
+            $parent = Get-Process -Id $WaitForProcessId -ErrorAction Stop
+            $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $ArcDpsConsentPipeName, [IO.Pipes.PipeDirection]::InOut)
+            $pipe.Connect(10000)
+            $reader = [IO.StreamReader]::new($pipe, [Text.UTF8Encoding]::new($false), $false, 1024, $true)
+            $writer = [IO.StreamWriter]::new($pipe, [Text.UTF8Encoding]::new($false), 1024, $true)
+            $writer.AutoFlush = $true
+            $writer.WriteLine((@{ PlanSha256 = (Get-FileHash -LiteralPath '{{quotedPlan}}' -Algorithm SHA256).Hash; Challenge = ('C' * 64) } | ConvertTo-Json -Compress))
+            $response = $reader.ReadLine() | ConvertFrom-Json
+            Set-Content -LiteralPath '{{quotedMarker}}' -Value ($parent.Id.ToString() + ':' + $PID.ToString() + ':' + [string]$response.Nonce)
+            $writer.WriteLine((@{ Consumed = $true; Nonce = [string]$response.Nonce } | ConvertTo-Json -Compress))
+            $writer.Dispose(); $reader.Dispose(); $pipe.Dispose()
+            Set-Location ([IO.Path]::GetTempPath())
+            Set-Content -LiteralPath '{{quotedDone}}' -Value 'done'
+            """);
+        var confirmation = new OfficialArcDpsConfirmation(planPath);
+        confirmation.Authorize();
+        var launcher = new PowerShellPendingInstallerLauncher(_root, Environment.ProcessId, "0.2.0-preview.13");
+
+        launcher.Launch(confirmation);
+
+        Assert.False(confirmation.IsAuthorized());
+        string marker = File.ReadAllText(markerPath);
+        Assert.StartsWith(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":", marker);
+        string[] markerParts = marker.Trim().Split(':');
+        Assert.Equal(64, markerParts[2].Length);
+        Assert.True(System.Threading.SpinWait.SpinUntil(() => File.Exists(donePath), TimeSpan.FromSeconds(5)));
+        using Process helper = Process.GetProcessById(int.Parse(markerParts[1], System.Globalization.CultureInfo.InvariantCulture));
+        Assert.True(helper.WaitForExit(5000));
     }
 
     [Fact]
@@ -125,7 +179,7 @@ public sealed class UpdateNotificationTests : IDisposable
             "{\"schemaVersion\":1,\"id\":\"result-1\",\"kind\":\"RolledBack\",\"title\":\"Update rolled back\",\"message\":\"Prior files restored.\",\"occurredUtc\":\"2026-08-11T20:00:00Z\",\"acknowledged\":false}");
         var monitor = new UpdateNotificationMonitor(_root, () => CompatibleDecision());
 
-        UpdateNotification notice = monitor.Current;
+        UpdateNotification notice = monitor.CurrentResult!;
         Assert.Equal(UpdateNotificationKind.RolledBack, notice.Kind);
         Assert.Equal("Prior files restored.", notice.Message);
 
@@ -135,6 +189,50 @@ public sealed class UpdateNotificationTests : IDisposable
         Assert.True(File.Exists(resultPath));
         using JsonDocument result = JsonDocument.Parse(File.ReadAllBytes(resultPath));
         Assert.True(result.RootElement.GetProperty("acknowledged").GetBoolean());
+    }
+
+    [Fact]
+    public void CompatibilityPendingRemainsPersistentWhileDurableResultUsesToastChannel()
+    {
+        Directory.CreateDirectory(_root);
+        File.WriteAllText(
+            Path.Combine(_root, "last-update-result.json"),
+            "{\"schemaVersion\":1,\"id\":\"result-unsafe\",\"kind\":\"Installed\",\"title\":\"Update installed\",\"message\":\"Installed.\",\"occurredUtc\":\"2026-08-11T20:00:00Z\",\"acknowledged\":false}");
+        var monitor = new UpdateNotificationMonitor(
+            _root,
+            () => CompatibilityDecision.ForUnknownBuild(170002));
+
+        Assert.Equal(UpdateNotificationKind.CompatibilityPending, monitor.Current.Kind);
+        Assert.Equal(UpdateNotification.UnknownBuildMessage, monitor.Current.Message);
+        Assert.Equal(UpdateNotificationKind.Installed, monitor.CurrentResult!.Kind);
+        Assert.True(monitor.HasUnacknowledgedResult);
+    }
+
+    [Fact]
+    public async Task AcknowledgingResultADoesNotOverwriteNewerResultB()
+    {
+        Directory.CreateDirectory(_root);
+        string path = Path.Combine(_root, "last-update-result.json");
+        File.WriteAllText(path, ResultJson("result-a", "Installed"));
+        var monitor = new UpdateNotificationMonitor(_root, () => CompatibleDecision());
+        Assert.Equal("Installed.", monitor.CurrentResult!.Message);
+
+        using (FileStream resultLock = File.Open(
+            Path.Combine(_root, "last-update-result.lock"),
+            FileMode.OpenOrCreate,
+            FileAccess.ReadWrite,
+            FileShare.None))
+        {
+            Task acknowledgement = Task.Run(monitor.AcknowledgeCurrentResult);
+            Assert.NotSame(acknowledgement, await Task.WhenAny(acknowledgement, Task.Delay(150)));
+            File.WriteAllText(path, ResultJson("result-b", "RolledBack"));
+            resultLock.Dispose();
+            await acknowledgement.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        using JsonDocument result = JsonDocument.Parse(File.ReadAllBytes(path));
+        Assert.Equal("result-b", result.RootElement.GetProperty("id").GetString());
+        Assert.False(result.RootElement.GetProperty("acknowledged").GetBoolean());
     }
 
     [Fact]
@@ -187,14 +285,17 @@ public sealed class UpdateNotificationTests : IDisposable
             Compatible("1", "1"));
     }
 
-    private sealed class RecordingInstaller : IOfficialArcDpsProofInstallerLauncher
+    private static string ResultJson(string id, string kind) =>
+        $"{{\"schemaVersion\":1,\"id\":\"{id}\",\"kind\":\"{kind}\",\"title\":\"{kind}\",\"message\":\"{kind}.\",\"occurredUtc\":\"2026-08-11T20:00:00Z\",\"acknowledged\":false}}";
+
+    private sealed class RecordingInstaller : ILiveOfficialArcDpsInstallerLauncher
     {
         public int LaunchCount { get; private set; }
-        public OfficialArcDpsProof? Proof { get; private set; }
+        public OfficialArcDpsConfirmation? Confirmation { get; private set; }
         public void Launch() => LaunchCount++;
-        public void Launch(OfficialArcDpsProof proof)
+        public void Launch(OfficialArcDpsConfirmation confirmation)
         {
-            Proof = proof;
+            Confirmation = confirmation;
             LaunchCount++;
         }
     }

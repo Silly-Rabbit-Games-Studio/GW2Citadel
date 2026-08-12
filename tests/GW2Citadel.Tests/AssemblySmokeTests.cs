@@ -34,4 +34,15 @@ public sealed class AssemblySmokeTests
             installed,
             hasUnacknowledgedResult: true));
     }
+
+    [Fact]
+    public void CompatibilityWarningStaysPersistentWhileResultUsesToastChannel()
+    {
+        var pending = GW2Citadel.Updates.UpdateNotification.ForCompatibility(
+            GW2Citadel.Updates.CompatibilityDecision.ForUnknownBuild(170002));
+        var result = GW2Citadel.Updates.UpdateNotification.ForRolledBack();
+
+        Assert.Same(result, GW2Citadel.UpdateStatusWindow.SelectTransition(null, pending, result));
+        Assert.Equal(GW2Citadel.Updates.UpdateNotificationKind.CompatibilityPending, pending.Kind);
+    }
 }

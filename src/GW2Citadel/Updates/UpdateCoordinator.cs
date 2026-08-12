@@ -1,7 +1,9 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Reflection;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Text.Json;
@@ -176,6 +178,7 @@ public sealed class UpdateApplicationLifetime
     private readonly IUpdateStartupRecovery _recovery;
     private readonly IAppInstallMutex _appInstallMutex;
     private readonly Func<CompatibilityDecision> _compatibilityDecision;
+    private readonly OfficialArcDpsConfirmation? _officialArcDpsConfirmation;
 
     public UpdateApplicationLifetime(IUpdateCoordinator coordinator, IPendingInstallerLauncher installer)
         : this(
@@ -192,16 +195,19 @@ public sealed class UpdateApplicationLifetime
         IPendingInstallerLauncher installer,
         IUpdateStartupRecovery recovery,
         IAppInstallMutex appInstallMutex,
-        Func<CompatibilityDecision>? compatibilityDecision = null)
+        Func<CompatibilityDecision>? compatibilityDecision = null,
+        OfficialArcDpsConfirmation? officialArcDpsConfirmation = null)
     {
         _coordinator = coordinator;
         _installer = installer;
         _recovery = recovery;
         _appInstallMutex = appInstallMutex;
         _compatibilityDecision = compatibilityDecision ?? (() => CompatibilityDecision.ForUnknownBuild(0));
+        _officialArcDpsConfirmation = officialArcDpsConfirmation;
     }
 
     public Func<CompatibilityDecision> CompatibilitySource => _compatibilityDecision;
+    public OfficialArcDpsConfirmation? OfficialArcDpsConfirmation => _officialArcDpsConfirmation;
 
     public bool Start()
     {
@@ -246,14 +252,16 @@ public sealed class UpdateApplicationLifetime
             compatibilityStatePath,
             compatibilityGate);
         var cadence = new FixedUpdateCadence(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(20));
+        var confirmation = new OfficialArcDpsConfirmation(pendingPlanPath);
         return new UpdateApplicationLifetime(
             new UpdateCoordinator(runner, cadence),
             new ConfirmationGatedPendingInstallerLauncher(
                 new PowerShellPendingInstallerLauncher(baseDirectory, Environment.ProcessId, version),
-                new OfficialArcDpsConfirmation(pendingPlanPath)),
+                confirmation),
             new PowerShellUpdateStartupRecovery(baseDirectory, updaterRoot),
             new FileAppInstallMutex(Path.Combine(updaterRoot, "app-install.lock")),
-            () => compatibilityGate.Current);
+            () => compatibilityGate.Current,
+            confirmation);
     }
 }
 
@@ -489,7 +497,7 @@ public sealed class PowerShellUpdateCheckRunner : IUpdateCheckRunner
     }
 }
 
-public sealed class PowerShellPendingInstallerLauncher : IOfficialArcDpsProofInstallerLauncher
+public sealed class PowerShellPendingInstallerLauncher : ILiveOfficialArcDpsInstallerLauncher
 {
     private readonly string _baseDirectory;
     private readonly int _processId;
@@ -507,17 +515,57 @@ public sealed class PowerShellPendingInstallerLauncher : IOfficialArcDpsProofIns
         LaunchCore(null);
     }
 
-    public void Launch(OfficialArcDpsProof proof)
+    public void Launch(OfficialArcDpsConfirmation confirmation)
     {
-        ArgumentNullException.ThrowIfNull(proof);
-        LaunchCore(proof);
+        ArgumentNullException.ThrowIfNull(confirmation);
+        string pipeName = "GW2Citadel.UpdateConsent." + Environment.ProcessId.ToString(
+            System.Globalization.CultureInfo.InvariantCulture) + "." + Convert.ToHexString(
+                System.Security.Cryptography.RandomNumberGenerator.GetBytes(24));
+        using var pipe = new NamedPipeServerStream(
+            pipeName,
+            PipeDirection.InOut,
+            1,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        Process helper = LaunchCore(pipeName);
+        try
+        {
+            pipe.WaitForConnectionAsync().WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
+            using var reader = new StreamReader(pipe, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+            using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+            string requestJson = reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()
+                ?? throw new InvalidDataException("The update helper sent no authorization challenge.");
+            LiveAuthorizationRequest? request = JsonSerializer.Deserialize<LiveAuthorizationRequest>(requestJson);
+            LiveArcDpsAuthorization? response = null;
+            bool authorized = request is not null && confirmation.TryConsumeForHandshake(
+                request.PlanSha256,
+                request.Challenge,
+                out response);
+            writer.WriteLine(JsonSerializer.Serialize(
+                authorized ? response : new LiveArcDpsAuthorization(string.Empty, string.Empty, request?.Challenge ?? string.Empty)));
+            if (!authorized)
+                throw new UnauthorizedAccessException("The live arcDPS authorization challenge was rejected.");
+            string acknowledgementJson = reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()
+                ?? throw new InvalidDataException("The update helper did not acknowledge authorization consumption.");
+            LiveAuthorizationAcknowledgement? acknowledgement =
+                JsonSerializer.Deserialize<LiveAuthorizationAcknowledgement>(acknowledgementJson);
+            if (acknowledgement is not { Consumed: true } ||
+                !string.Equals(acknowledgement.Nonce, response!.Nonce, StringComparison.Ordinal))
+                throw new InvalidDataException("The update helper did not durably consume the authorization.");
+        }
+        catch
+        {
+            if (!helper.HasExited)
+                helper.Kill(entireProcessTree: true);
+            throw;
+        }
     }
 
-    private void LaunchCore(OfficialArcDpsProof? proof)
+    private Process LaunchCore(string? consentPipeName)
     {
         string script = Path.Combine(_baseDirectory, "GW2Citadel-Self-Repair.ps1");
         if (!File.Exists(script))
-            return;
+            throw new FileNotFoundException("The update helper is missing.", script);
         var arguments = new System.Collections.Generic.List<string>
         {
             "-InstallPendingUpdate",
@@ -525,15 +573,14 @@ public sealed class PowerShellPendingInstallerLauncher : IOfficialArcDpsProofIns
             "-InstallRoot", _baseDirectory,
             "-WaitForProcessId", _processId.ToString(System.Globalization.CultureInfo.InvariantCulture)
         };
-        if (proof is not null)
+        if (consentPipeName is not null)
         {
-            arguments.Add("-ArcDpsConsentPath");
-            arguments.Add(proof.Path);
-            arguments.Add("-ArcDpsConsentSha256");
-            arguments.Add(proof.Sha256);
-            arguments.Add("-ArcDpsConsentNonce");
-            arguments.Add(proof.Nonce);
+            arguments.Add("-ArcDpsConsentPipeName");
+            arguments.Add(consentPipeName);
         }
-        _ = PowerShellUpdateCheckRunner.StartPowerShell(script, arguments.ToArray());
+        return PowerShellUpdateCheckRunner.StartPowerShell(script, arguments.ToArray());
     }
+
+    private sealed record LiveAuthorizationRequest(string PlanSha256, string Challenge);
+    private sealed record LiveAuthorizationAcknowledgement(bool Consumed, string Nonce);
 }
