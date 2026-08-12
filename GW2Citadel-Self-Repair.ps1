@@ -3631,10 +3631,41 @@ function Assert-GW2CitadelVerifiedInstallerParent {
     }
 }
 
+if (-not ('GW2CitadelPipeNative' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class GW2CitadelPipeNative
+{
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetNamedPipeServerProcessId(
+        SafePipeHandle pipe,
+        out uint serverProcessId);
+}
+'@
+}
+
+function Assert-GW2CitadelNamedPipeServerProcessId {
+    param(
+        [Parameter(Mandatory = $true)][IO.Pipes.NamedPipeClientStream]$Pipe,
+        [Parameter(Mandatory = $true)][int]$ExpectedServerProcessId
+    )
+
+    [uint32]$actualServerProcessId = 0
+    if (-not $Pipe.IsConnected -or $ExpectedServerProcessId -le 0 -or
+        -not [GW2CitadelPipeNative]::GetNamedPipeServerProcessId($Pipe.SafePipeHandle, [ref]$actualServerProcessId) -or
+        $actualServerProcessId -ne [uint32]$ExpectedServerProcessId) {
+        throw 'The connected authorization pipe is not owned by the attested GW2Citadel parent.'
+    }
+}
+
 function Request-GW2CitadelLiveArcDpsAuthorization {
     param(
         [Parameter(Mandatory = $true)][string]$PipeName,
         [Parameter(Mandatory = $true)][string]$PlanSha256,
+        [Parameter(Mandatory = $true)][int]$ExpectedServerProcessId,
         [Parameter(Mandatory = $true)][scriptblock]$SpendAction
     )
 
@@ -3644,6 +3675,7 @@ function Request-GW2CitadelLiveArcDpsAuthorization {
     $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $PipeName, [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::Asynchronous)
     try {
         $pipe.Connect(15000)
+        Assert-GW2CitadelNamedPipeServerProcessId -Pipe $pipe -ExpectedServerProcessId $ExpectedServerProcessId
         $reader = [IO.StreamReader]::new($pipe, [Text.UTF8Encoding]::new($false), $false, 1024, $true)
         $writer = [IO.StreamWriter]::new($pipe, [Text.UTF8Encoding]::new($false), 1024, $true)
         $writer.AutoFlush = $true
@@ -3752,7 +3784,7 @@ function Install-GW2CitadelPendingUpdate {
                 throw 'Official arcDPS installation requires a live explicit confirmation from GW2Citadel.'
             }
             Assert-GW2CitadelVerifiedInstallerParent -InstallRoot $InstallRoot -UpdaterRoot $planDirectory -ExpectedParentProcessId $WaitForProcessId -PublicKeyPath $PublicKeyPath
-            $authorization = Request-GW2CitadelLiveArcDpsAuthorization -PipeName $ArcDpsConsentPipeName -PlanSha256 $requestedPlanSha256 -SpendAction $spendAuthorization
+            $authorization = Request-GW2CitadelLiveArcDpsAuthorization -PipeName $ArcDpsConsentPipeName -PlanSha256 $requestedPlanSha256 -ExpectedServerProcessId $WaitForProcessId -SpendAction $spendAuthorization
             if ([string]$authorization.PlanSha256 -cne $requestedPlanSha256 -or
                 [string]$authorization.Nonce -notmatch '^[A-Fa-f0-9]{64}$') {
                 throw 'Official arcDPS live authorization does not match the pending plan.'
@@ -3760,12 +3792,18 @@ function Install-GW2CitadelPendingUpdate {
             $authorizedArcDpsPlanSha256 = $requestedPlanSha256
         }
         if ($WaitForProcessId -gt 0) { Wait-GW2CitadelClosedInstallWindow -ProcessId $WaitForProcessId }
+        if ($containsOfficialArcDps) {
+            if (-not (Test-Path -LiteralPath $PendingPlanPath -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $PendingPlanPath -Algorithm SHA256).Hash -cne $authorizedArcDpsPlanSha256) {
+                throw 'The pending update changed after live authorization and before recovery.'
+            }
+        }
         if (-not $PSBoundParameters.ContainsKey('RunningProcessNames')) { $RunningProcessNames = Get-GW2CitadelRunningProcessNames }
         Assert-GW2CitadelInstallAllowed -RunningProcessNames $RunningProcessNames
         if (-not $ProcessIdentityAction) { $ProcessIdentityAction = { Get-GW2CitadelRunningProcessNames } }
         Assert-GW2CitadelInstallAllowed -RunningProcessNames @(& $ProcessIdentityAction)
         Recover-GW2CitadelIncompleteTransaction -JournalPath $journalPath -InstallRoot $InstallRoot -DataRoot $DataRoot -UpdaterRoot $planDirectory -PublicKeyPath $PublicKeyPath -RunningProcessNames $RunningProcessNames -ProcessIdentityAction $ProcessIdentityAction | Out-Null
-        if (-not (Test-Path -LiteralPath $PendingPlanPath -PathType Leaf)) { throw 'The pending update changed after live authorization.' }
+        if (-not (Test-Path -LiteralPath $PendingPlanPath -PathType Leaf)) { throw 'The pending update changed before installation.' }
         Assert-GW2CitadelPendingAuthorization -Plan $plan -CurrentVersion $CurrentVersion -InstallRoot $InstallRoot -DataRoot $DataRoot -PublicKeyPath $PublicKeyPath | Out-Null
         $targets = @($providerEntries | ForEach-Object { $_.targetPath })
         $providerEntriesToInstall = @()

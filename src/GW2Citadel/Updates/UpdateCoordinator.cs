@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -531,6 +532,7 @@ public sealed class PowerShellPendingInstallerLauncher : ILiveOfficialArcDpsInst
         try
         {
             pipe.WaitForConnectionAsync().WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
+            AssertConnectedClientIsLaunchedHelper(pipe, helper.Id);
             using var reader = new StreamReader(pipe, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
             using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
             string requestJson = reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()
@@ -580,6 +582,24 @@ public sealed class PowerShellPendingInstallerLauncher : ILiveOfficialArcDpsInst
         }
         return PowerShellUpdateCheckRunner.StartPowerShell(script, arguments.ToArray());
     }
+
+    public static void AssertConnectedClientIsLaunchedHelper(
+        NamedPipeServerStream pipe,
+        int expectedHelperProcessId)
+    {
+        ArgumentNullException.ThrowIfNull(pipe);
+        if (!pipe.IsConnected || expectedHelperProcessId <= 0 ||
+            !GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint actualProcessId) ||
+            actualProcessId != (uint)expectedHelperProcessId)
+            throw new UnauthorizedAccessException(
+                "The connected update helper is not the process launched by GW2Citadel.");
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeClientProcessId(
+        Microsoft.Win32.SafeHandles.SafePipeHandle pipe,
+        out uint clientProcessId);
 
     private sealed record LiveAuthorizationRequest(string PlanSha256, string Challenge);
     private sealed record LiveAuthorizationAcknowledgement(bool Consumed, string Nonce);

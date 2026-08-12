@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Text.Json;
 using System.Threading.Tasks;
 using GW2Citadel.Updates;
@@ -114,6 +115,31 @@ public sealed class UpdateNotificationTests : IDisposable
     }
 
     [Fact]
+    public async Task AppPipeRejectsAConnectedClientThatIsNotTheLaunchedHelper()
+    {
+        string pipeName = "GW2Citadel.UpdateConsent.Test." + Guid.NewGuid().ToString("N");
+        await using var server = new NamedPipeServerStream(
+            pipeName,
+            PipeDirection.InOut,
+            1,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        await using var impostor = new NamedPipeClientStream(
+            ".",
+            pipeName,
+            PipeDirection.InOut,
+            PipeOptions.Asynchronous);
+        Task accept = server.WaitForConnectionAsync();
+        await impostor.ConnectAsync(5000);
+        await accept;
+
+        Assert.Throws<UnauthorizedAccessException>(() =>
+            PowerShellPendingInstallerLauncher.AssertConnectedClientIsLaunchedHelper(
+                server,
+                expectedHelperProcessId: Environment.ProcessId + 1000));
+    }
+
+    [Fact]
     public void LiveLauncherKeepsParentAliveThroughChallengeAndSpentAcknowledgement()
     {
         Directory.CreateDirectory(_root);
@@ -141,6 +167,7 @@ public sealed class UpdateNotificationTests : IDisposable
             $writer.Dispose(); $reader.Dispose(); $pipe.Dispose()
             Set-Location ([IO.Path]::GetTempPath())
             Set-Content -LiteralPath '{{quotedDone}}' -Value 'done'
+            Start-Sleep -Milliseconds 500
             """);
         var confirmation = new OfficialArcDpsConfirmation(planPath);
         confirmation.Authorize();

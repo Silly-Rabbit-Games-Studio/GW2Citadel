@@ -273,6 +273,67 @@ Describe 'Official arcDPS one-time helper consent boundary' -Tag UpdateConsent {
         { Assert-GW2CitadelVerifiedInstallerParent -InstallRoot $script:consentInstall -UpdaterRoot $script:consentUpdater -ExpectedParentProcessId 7711 -PublicKeyPath $publicSigningKeyPath } | Should Throw
     }
 
+    It 'rejects an impostor pipe server even when a selected parent PID was supplied' {
+        $pipeName = "GW2Citadel.UpdateConsent.$PID.$('B' * 48)"
+        $script:impostorSpendReached = $false
+        $server = [IO.Pipes.NamedPipeServerStream]::new(
+            $pipeName,
+            [IO.Pipes.PipeDirection]::InOut,
+            1,
+            [IO.Pipes.PipeTransmissionMode]::Byte,
+            [IO.Pipes.PipeOptions]::Asynchronous)
+        try {
+            $accept = $server.WaitForConnectionAsync()
+            { Request-GW2CitadelLiveArcDpsAuthorization -PipeName $pipeName -PlanSha256 ('A' * 64) -ExpectedServerProcessId ($PID + 1000) -SpendAction { $script:impostorSpendReached = $true } } | Should Throw
+            $accept.GetAwaiter().GetResult()
+
+            $script:impostorSpendReached | Should Be $false
+            $server.ReadByte() | Should Be -1
+        }
+        finally { $server.Dispose() }
+    }
+
+    It 'accepts the actual connected pipe server process ID' {
+        $pipeName = "GW2Citadel.UpdateConsent.$PID.$('D' * 48)"
+        $server = [IO.Pipes.NamedPipeServerStream]::new(
+            $pipeName,
+            [IO.Pipes.PipeDirection]::InOut,
+            1,
+            [IO.Pipes.PipeTransmissionMode]::Byte,
+            [IO.Pipes.PipeOptions]::Asynchronous)
+        $client = [IO.Pipes.NamedPipeClientStream]::new('.', $pipeName, [IO.Pipes.PipeDirection]::InOut)
+        try {
+            $accept = $server.WaitForConnectionAsync()
+            $client.Connect(5000)
+            $accept.GetAwaiter().GetResult()
+
+            { Assert-GW2CitadelNamedPipeServerProcessId -Pipe $client -ExpectedServerProcessId $PID } | Should Not Throw
+        }
+        finally { $client.Dispose(); $server.Dispose() }
+    }
+
+    foreach ($change in @('changed', 'deleted')) {
+        It "refuses a $change authorized plan before recovery can mutate anything" {
+            $script:recoveryMutationReached = $false
+            Mock Assert-GW2CitadelVerifiedInstallerParent { }
+            Mock Request-GW2CitadelLiveArcDpsAuthorization {
+                param($PipeName, $PlanSha256, $ExpectedServerProcessId, $SpendAction)
+                [pscustomobject]@{ PlanSha256 = $PlanSha256; Nonce = ('6' * 64) }
+            }
+            Mock Wait-GW2CitadelClosedInstallWindow {
+                if ($change -ceq 'changed') { Add-Content -LiteralPath $script:consentPlan -Value ' ' }
+                else { Remove-Item -LiteralPath $script:consentPlan -Force }
+            }
+            Mock Recover-GW2CitadelIncompleteTransaction { $script:recoveryMutationReached = $true }
+
+            { Install-GW2CitadelPendingUpdate -PendingPlanPath $script:consentPlan -CurrentVersion '0.2.0-preview.4' -InstallRoot $script:consentInstall -DataRoot $script:consentData -WaitForProcessId 7711 -ArcDpsConsentPipeName "GW2Citadel.UpdateConsent.7711.$('C' * 48)" -RunningProcessNames @() } | Should Throw
+
+            $script:recoveryMutationReached | Should Be $false
+            Assert-MockCalled Recover-GW2CitadelIncompleteTransaction -Times 0 -Exactly
+            (Test-Path -LiteralPath $script:consentTarget) | Should Be $false
+        }
+    }
+
 }
 
 Describe 'Transactional simplify-installation migration' -Tag Migration {
