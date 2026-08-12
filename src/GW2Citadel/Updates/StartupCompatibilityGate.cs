@@ -59,7 +59,6 @@ public sealed class StartupCompatibilityGate
                 _current = pending;
                 _acceptPublishedStore = false;
             }
-            _store.Save(pending);
         }
     }
 
@@ -78,11 +77,13 @@ public sealed class StartupCompatibilityGate
 
     internal void FailCheck()
     {
+        CompatibilityDecision pending = CompatibilityDecision.ForUnknownBuild(0);
         lock (_gate)
         {
-            _current = CompatibilityDecision.ForUnknownBuild(0);
+            _current = pending;
             _acceptPublishedStore = false;
         }
+        _store.Save(pending);
     }
 
     private static void ValidateObservedBuild(CompatibilityDecision decision)

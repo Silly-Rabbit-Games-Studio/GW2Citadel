@@ -11,6 +11,8 @@ param(
     [int]$MaximumUpdateChecks = 0,
     [string]$ManifestPath,
     [string]$SignaturePath,
+    [string]$Patcher2ManifestPath,
+    [string]$Patcher2SignaturePath,
     [string]$PublicKeyPath,
     [string]$CurrentVersion = '',
     [string]$InstallRoot,
@@ -34,6 +36,7 @@ $script:GW2CitadelUpdateInterval = [timespan]::FromMinutes(20)
 $script:ArcDpsVersionUrl = 'https://www.deltaconnected.com/arcdps/x64/d3d11.dll.version'
 $script:ArcDpsMd5Url = 'https://www.deltaconnected.com/arcdps/x64/d3d11.dll.md5sum'
 $script:ArcDpsDownloadUrl = 'https://www.deltaconnected.com/arcdps/x64/d3d11.dll'
+$script:Patcher2ManifestFeedUrl = 'https://github.com/gameforgecollective/GW2Citadel/releases/latest/download/GW2Citadel-patcher2-preview.json'
 $script:RequiredCompatibilityComponents = @(
     'arcDPS', 'bridge', 'healing', 'boon', 'extras',
     'citadelClient', 'recognitionData', 'cacheSchema'
@@ -146,6 +149,36 @@ function Test-GW2CitadelPatcher2Manifest {
                 [long]$asset.compatibleGw2Build.maximum -lt [long]$asset.compatibleGw2Build.minimum) { return $false }
         }
 
+        $evidenceSets = @($Manifest.compatibilityEvidence | Where-Object { $null -ne $_ })
+        if ($Manifest.published -eq $true -and $evidenceSets.Count -eq 0) { return $false }
+        $evidenceBuilds = @($evidenceSets | ForEach-Object { [string]$_.gameBuild })
+        if (@($evidenceBuilds | Select-Object -Unique).Count -ne $evidenceBuilds.Count) { return $false }
+        $extensionAsset = @($assets | Where-Object { $_.name -ceq 'arcdps_gw2citadel.dll' }) | Select-Object -First 1
+        foreach ($evidence in $evidenceSets) {
+            $fields = @($evidence.PSObject.Properties.Name)
+            if ($fields.Count -ne 4 -or
+                $fields -cnotcontains 'gameBuild' -or
+                $fields -cnotcontains 'officialArcDpsSha256' -or
+                $fields -cnotcontains 'ownedExtensionSha256' -or
+                $fields -cnotcontains 'companionProtocol' -or
+                -not (Test-GW2CitadelSha256 -Value ([string]$evidence.officialArcDpsSha256)) -or
+                -not (Test-GW2CitadelSha256 -Value ([string]$evidence.ownedExtensionSha256)) -or
+                [string]$evidence.ownedExtensionSha256 -cne [string]$extensionAsset.sha256 -or
+                $evidence.companionProtocol -is [bool] -or
+                $evidence.companionProtocol -isnot [ValueType] -or
+                [long]$evidence.companionProtocol -ne 2) { return $false }
+            $numericBuild = [long]0
+            if (-not [long]::TryParse(
+                [string]$evidence.gameBuild,
+                [Globalization.NumberStyles]::None,
+                [Globalization.CultureInfo]::InvariantCulture,
+                [ref]$numericBuild) -or $numericBuild -le 0) { return $false }
+            foreach ($asset in $assets) {
+                if ($numericBuild -lt [long]$asset.compatibleGw2Build.minimum -or
+                    $numericBuild -gt [long]$asset.compatibleGw2Build.maximum) { return $false }
+            }
+        }
+
         return $Manifest.officialProvider.name -ceq 'd3d11.dll' -and
             $Manifest.officialProvider.ownedByGW2Citadel -eq $false -and
             [string]$Manifest.officialProvider.downloadUrl -ceq $script:ArcDpsDownloadUrl -and
@@ -189,7 +222,33 @@ function Get-GW2CitadelVerifiedPatcher2Manifest {
     if ($manifestJson.Length -gt 0 -and $manifestJson[0] -eq [char]0xFEFF) { $manifestJson = $manifestJson.Substring(1) }
     $manifest = $manifestJson | ConvertFrom-Json
     Assert-GW2CitadelPatcher2Manifest -Manifest $manifest
+    $manifest | Add-Member -NotePropertyName '_verifiedManifestBytes' -NotePropertyValue $manifestBytes -Force
+    $manifest | Add-Member -NotePropertyName '_verifiedSignatureBytes' -NotePropertyValue $signatureBytes -Force
     return $manifest
+}
+
+function Get-GW2CitadelVerifiedRemotePatcher2Manifest {
+    param(
+        [Parameter(Mandatory = $true)][string]$PublicKeyPath,
+        [Parameter(Mandatory = $true)][string]$WorkRoot,
+        [scriptblock]$DownloadAction
+    )
+
+    if (-not $DownloadAction) {
+        $DownloadAction = { param($uri, $destination) Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $destination }
+    }
+    New-Item -ItemType Directory -Path $WorkRoot -Force | Out-Null
+    $manifestTemp = Join-Path $WorkRoot ('patcher2-' + [guid]::NewGuid().ToString('N') + '.json')
+    $signatureTemp = "$manifestTemp.sig"
+    try {
+        & $DownloadAction $script:Patcher2ManifestFeedUrl $manifestTemp
+        & $DownloadAction "$script:Patcher2ManifestFeedUrl.sig" $signatureTemp
+        return Get-GW2CitadelVerifiedPatcher2Manifest -ManifestPath $manifestTemp -SignaturePath $signatureTemp -PublicKeyPath $PublicKeyPath
+    }
+    finally {
+        if (Test-Path -LiteralPath $manifestTemp) { Remove-Item -LiteralPath $manifestTemp -Force }
+        if (Test-Path -LiteralPath $signatureTemp) { Remove-Item -LiteralPath $signatureTemp -Force }
+    }
 }
 
 function New-GW2CitadelUnknownBuildDecisions {
@@ -216,6 +275,95 @@ function New-GW2CitadelUnknownBuildDecisions {
         recognitionData = & $safe 'Signed recognition data remains usable independently of live combat.' 'current signed recognition data'
         reportSchema = & $safe 'Previously saved reports remain readable while live combat is paused.' 'current report schema'
     }
+}
+
+function New-GW2CitadelVerifiedBuildDecisions {
+    param(
+        [Parameter(Mandatory = $true)][string]$GameBuild,
+        [Parameter(Mandatory = $true)]$Evidence
+    )
+
+    $decisions = New-GW2CitadelUnknownBuildDecisions -GameBuild $GameBuild
+    $reasons = @{
+        gw2Build = 'The observed GW2 build exactly matches signed compatibility evidence.'
+        officialArcDps = 'The installed official arcDPS bytes match the signed SHA-256 evidence.'
+        extension = 'The installed owned combat extension and client match the signed owned assets.'
+        companionProtocol = 'The signed compatible extension declares companion protocol 2.'
+    }
+    foreach ($name in @('gw2Build', 'officialArcDps', 'extension', 'companionProtocol')) {
+        $decisions[$name].state = 'Compatible'
+        $decisions[$name].reason = $reasons[$name]
+        $decisions[$name].canRun = $true
+    }
+    $decisions.gw2Build.requiredVersion = $GameBuild
+    $decisions.officialArcDps.observedVersion = [string]$Evidence.officialArcDpsSha256
+    $decisions.officialArcDps.requiredVersion = [string]$Evidence.officialArcDpsSha256
+    $decisions.extension.observedVersion = [string]$Evidence.ownedExtensionSha256
+    $decisions.extension.requiredVersion = [string]$Evidence.ownedExtensionSha256
+    $decisions.companionProtocol.observedVersion = '2'
+    $decisions.companionProtocol.requiredVersion = '2'
+    return $decisions
+}
+
+function Test-GW2CitadelPatcher2StateAuthorizesBuild {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$GameBuild
+    )
+
+    try {
+        $state = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+        if ([string]$state.gw2Build.observedVersion -cne $GameBuild) { return $false }
+        foreach ($name in @('gw2Build', 'officialArcDps', 'extension', 'companionProtocol')) {
+            if ([string]$state.$name.state -cne 'Compatible' -or $state.$name.canRun -ne $true -or $state.$name.canRun -isnot [bool]) {
+                return $false
+            }
+        }
+        return $true
+    }
+    catch { return $false }
+}
+
+function Invoke-GW2CitadelPatcher2CompatibilityPromotion {
+    param(
+        [Parameter(Mandatory = $true)]$Manifest,
+        [Parameter(Mandatory = $true)][string]$GameBuild,
+        [Parameter(Mandatory = $true)][string]$GamePath,
+        [Parameter(Mandatory = $true)][string]$InstallRoot,
+        [Parameter(Mandatory = $true)][string]$CompatibilityStatePath
+    )
+
+    if ($Manifest.published -ne $true -or
+        -not $Manifest._verifiedManifestBytes -or
+        -not $Manifest._verifiedSignatureBytes) { return $false }
+    $evidenceSets = @($Manifest.compatibilityEvidence | Where-Object { [string]$_.gameBuild -ceq $GameBuild })
+    if ($evidenceSets.Count -ne 1) { return $false }
+    $evidence = $evidenceSets[0]
+    $officialPath = Join-Path $GamePath 'd3d11.dll'
+    $extensionPath = Join-Path $GamePath 'arcdps_gw2citadel.dll'
+    $clientPath = Join-Path $InstallRoot 'GW2Citadel.exe'
+    foreach ($path in @($officialPath, $extensionPath, $clientPath)) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+    }
+    if (-not (Test-GW2CitadelProviderBinary -Name 'arcDPS' -Path $officialPath) -or
+        -not (Test-GW2CitadelProviderBinary -Name 'bridge' -Path $extensionPath)) { return $false }
+
+    $ownedPaths = @{
+        'GW2Citadel.exe' = $clientPath
+        'arcdps_gw2citadel.dll' = $extensionPath
+    }
+    foreach ($asset in @($Manifest.ownedAssets)) {
+        $path = $ownedPaths[[string]$asset.name]
+        if (-not $path -or
+            (Get-Item -LiteralPath $path).Length -ne [long]$asset.size -or
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne [string]$asset.sha256) { return $false }
+    }
+    if ((Get-FileHash -LiteralPath $officialPath -Algorithm SHA256).Hash -cne [string]$evidence.officialArcDpsSha256 -or
+        (Get-FileHash -LiteralPath $extensionPath -Algorithm SHA256).Hash -cne [string]$evidence.ownedExtensionSha256 -or
+        [long]$evidence.companionProtocol -ne 2) { return $false }
+
+    Write-GW2CitadelPatcher2State -Path $CompatibilityStatePath -Decisions (New-GW2CitadelVerifiedBuildDecisions -GameBuild $GameBuild -Evidence $evidence) | Out-Null
+    return $true
 }
 
 function Write-GW2CitadelPatcher2State {
@@ -2303,6 +2451,8 @@ function Invoke-GW2CitadelProductionUpdateCheck {
         [Parameter(Mandatory = $true)][string]$CurrentVersion,
         [string]$ManifestPath,
         [string]$SignaturePath,
+        [string]$Patcher2ManifestPath,
+        [string]$Patcher2SignaturePath,
         [Parameter(Mandatory = $true)][string]$PublicKeyPath,
         [string]$UpdaterRoot = (Get-GW2CitadelUpdaterRoot),
         [string]$GameBuild = '',
@@ -2314,6 +2464,7 @@ function Invoke-GW2CitadelProductionUpdateCheck {
         [AllowNull()][string]$InstalledArcMd5 = $null,
         [hashtable]$ComponentSourcePaths = @{},
         [scriptblock]$ManifestDownloadAction,
+        [scriptblock]$Patcher2ManifestDownloadAction,
         [scriptblock]$PackageDownloadAction,
         [scriptblock]$MetadataAction,
         [scriptblock]$ArcDownloadAction
@@ -2322,8 +2473,10 @@ function Invoke-GW2CitadelProductionUpdateCheck {
     $lock = Enter-GW2CitadelUpdateLock -LockPath (Join-Path $UpdaterRoot 'production-check.lock')
     if (-not $lock) { return [pscustomobject]@{ PackageStatus = 'Already checking'; ProviderStatus = 'Already checking' } }
     try {
+        $compatibilityNeedsEvidence = $false
         if (-not [string]::IsNullOrWhiteSpace($CompatibilityStatePath)) {
             Initialize-GW2CitadelPatcher2CheckState -Path $CompatibilityStatePath -GameBuild $GameBuild
+            $compatibilityNeedsEvidence = -not (Test-GW2CitadelPatcher2StateAuthorizesBuild -Path $CompatibilityStatePath -GameBuild $GameBuild)
         }
         if ($ManifestPath -and $SignaturePath) {
             $manifest = Get-GW2CitadelVerifiedManifest -ManifestPath $ManifestPath -SignaturePath $SignaturePath -PublicKeyPath $PublicKeyPath
@@ -2331,6 +2484,27 @@ function Invoke-GW2CitadelProductionUpdateCheck {
         else {
             $feed = "$script:GW2CitadelRepositoryOrigin/releases/latest/download/GW2Citadel-visible-marker-preview.json"
             $manifest = Get-GW2CitadelVerifiedRemoteManifest -FeedUrl $feed -PublicKeyPath $PublicKeyPath -WorkRoot $UpdaterRoot -DownloadAction $ManifestDownloadAction
+        }
+        if ($compatibilityNeedsEvidence) {
+            try {
+                if ($Patcher2ManifestPath) {
+                    $resolvedPatcher2Signature = if ($Patcher2SignaturePath) { $Patcher2SignaturePath } else { "$Patcher2ManifestPath.sig" }
+                    $patcher2Manifest = Get-GW2CitadelVerifiedPatcher2Manifest -ManifestPath $Patcher2ManifestPath -SignaturePath $resolvedPatcher2Signature -PublicKeyPath $PublicKeyPath
+                }
+                else {
+                    $patcher2Manifest = Get-GW2CitadelVerifiedRemotePatcher2Manifest -PublicKeyPath $PublicKeyPath -WorkRoot $UpdaterRoot -DownloadAction $Patcher2ManifestDownloadAction
+                }
+                if (-not [string]::IsNullOrWhiteSpace($GameBuild) -and
+                    -not [string]::IsNullOrWhiteSpace($GamePath) -and
+                    -not [string]::IsNullOrWhiteSpace($InstallRoot)) {
+                    Invoke-GW2CitadelPatcher2CompatibilityPromotion -Manifest $patcher2Manifest -GameBuild $GameBuild -GamePath $GamePath -InstallRoot $InstallRoot -CompatibilityStatePath $CompatibilityStatePath | Out-Null
+                }
+            }
+            catch {
+                # The exact-eight Pending state was durably written before any
+                # network or manifest work. Missing, invalid, or unavailable
+                # evidence must not stop safe API, MumbleLink, map, or cache use.
+            }
         }
 
         $arcStatePath = Join-Path $UpdaterRoot 'arc-observation-state.json'
@@ -2709,6 +2883,10 @@ if (-not $LibraryMode) {
             $arguments.ManifestPath = $ManifestPath
             $arguments.SignaturePath = $SignaturePath
         }
+        if ($Patcher2ManifestPath -and (Test-Path -LiteralPath $Patcher2ManifestPath -PathType Leaf)) {
+            $arguments.Patcher2ManifestPath = $Patcher2ManifestPath
+            if ($Patcher2SignaturePath) { $arguments.Patcher2SignaturePath = $Patcher2SignaturePath }
+        }
         Invoke-GW2CitadelProductionUpdateCheck @arguments | Format-List | Out-Host
     }
     elseif ($InstallPendingUpdate) {
@@ -2735,6 +2913,10 @@ if (-not $LibraryMode) {
                 if ($ManifestPath -and $SignaturePath -and (Test-Path -LiteralPath $ManifestPath -PathType Leaf) -and (Test-Path -LiteralPath $SignaturePath -PathType Leaf)) {
                     $arguments.ManifestPath = $ManifestPath
                     $arguments.SignaturePath = $SignaturePath
+                }
+                if ($Patcher2ManifestPath -and (Test-Path -LiteralPath $Patcher2ManifestPath -PathType Leaf)) {
+                    $arguments.Patcher2ManifestPath = $Patcher2ManifestPath
+                    if ($Patcher2SignaturePath) { $arguments.Patcher2SignaturePath = $Patcher2SignaturePath }
                 }
                 Invoke-GW2CitadelProductionUpdateCheck @arguments | Format-List | Out-Host
             }

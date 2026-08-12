@@ -120,7 +120,7 @@ public sealed class UpdateCoordinatorTests
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            await DeleteTestDirectoryEventuallyAsync(root);
         }
     }
 
@@ -148,12 +148,12 @@ public sealed class UpdateCoordinatorTests
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            await DeleteTestDirectoryEventuallyAsync(root);
         }
     }
 
     [Fact]
-    public async Task StartupGateKeepsStaleCompatibleStatePendingUntilFreshCheckPublishes()
+    public async Task StartupGateKeepsCombatPendingWithoutErasingDurableEvidenceUntilFreshCheckPublishes()
     {
         string root = Path.Combine(Path.GetTempPath(), "gw2citadel-update-test-" + Guid.NewGuid().ToString("N"));
         string trust = Path.Combine(root, "trust");
@@ -186,6 +186,8 @@ public sealed class UpdateCoordinatorTests
 
             Assert.False(gate.Current.CanRunCombat);
             Assert.Equal(ComponentState.Pending, gate.Current.Extension.State);
+            Assert.True(store.Load()!.CanRunCombat);
+            Assert.Equal("170000", store.Load()!.Gw2Build.ObservedVersion);
             await File.WriteAllTextAsync(releasePath, "release");
             await run.WaitAsync(TimeSpan.FromSeconds(5));
 
@@ -194,7 +196,7 @@ public sealed class UpdateCoordinatorTests
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            await DeleteTestDirectoryEventuallyAsync(root);
         }
     }
 
@@ -239,7 +241,7 @@ public sealed class UpdateCoordinatorTests
     }
 
     [Fact]
-    public async Task LaterCheckKeepsCompatibleStateUntilHelperPublishesChangedBuildPending()
+    public async Task LaterCheckKeepsPublishedDecisionUntilDurableStateBecomesPending()
     {
         string root = Path.Combine(Path.GetTempPath(), "gw2citadel-update-test-" + Guid.NewGuid().ToString("N"));
         string trust = Path.Combine(root, "trust");
@@ -251,6 +253,7 @@ public sealed class UpdateCoordinatorTests
         string publishPath = Path.Combine(root, "publish.txt");
         string publishedPath = Path.Combine(root, "published.txt");
         string releasePath = Path.Combine(root, "release.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(statePath)!);
         await File.WriteAllTextAsync(compatibleFixture, JsonFor(CompatibleDecision("170001")));
         await File.WriteAllTextAsync(pendingFixture, JsonFor(CompatibilityDecision.ForUnknownBuild(170002)));
         await File.WriteAllTextAsync(Path.Combine(trust, "visible-marker-preview-signing-public.cer"), "test");
@@ -314,6 +317,23 @@ public sealed class UpdateCoordinatorTests
         finally
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static async Task DeleteTestDirectoryEventuallyAsync(string path)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                Directory.Delete(path, recursive: true);
+                return;
+            }
+            catch (Exception error) when (
+                attempt < 20 && error is IOException or UnauthorizedAccessException)
+            {
+                await Task.Delay(50);
+            }
         }
     }
 

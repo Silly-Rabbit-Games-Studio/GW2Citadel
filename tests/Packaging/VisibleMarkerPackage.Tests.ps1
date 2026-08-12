@@ -93,6 +93,33 @@ function New-TestPatcher2Decisions {
     return $decisions
 }
 
+function Write-TestSignedPatcher2Manifest {
+    param(
+        [Parameter(Mandatory = $true)]$Manifest,
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+
+    # This creates only an ephemeral, non-committed test manifest and uses the
+    # existing preview signing fixture. It does not introduce another trust key.
+    $keyName = 'GW2Citadel-VisibleMarker-Preview-P256'
+    $provider = [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
+    if (-not [Security.Cryptography.CngKey]::Exists($keyName, $provider)) {
+        throw "The existing preview signing test fixture is unavailable: $keyName"
+    }
+    $Manifest.signature.detachedSignature = [IO.Path]::GetFileName("$Path.sig")
+    $Manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $Path -Encoding UTF8
+    $key = [Security.Cryptography.CngKey]::Open($keyName, $provider)
+    try {
+        $signer = New-Object Security.Cryptography.ECDsaCng($key)
+        try {
+            $signature = $signer.SignData([IO.File]::ReadAllBytes($Path), [Security.Cryptography.HashAlgorithmName]::SHA256)
+            [IO.File]::WriteAllBytes("$Path.sig", $signature)
+        }
+        finally { $signer.Dispose() }
+    }
+    finally { $key.Dispose() }
+}
+
 Describe 'Patcher 2 compatibility state and owned manifest' {
     It 'contains only the two owned files and never claims official arcDPS as an owned asset' {
         $manifest = Get-GW2CitadelVerifiedPatcher2Manifest -ManifestPath $patcher2ManifestPath -SignaturePath "$patcher2ManifestPath.sig" -PublicKeyPath $publicSigningKeyPath
@@ -275,6 +302,93 @@ Describe 'Patcher 2 compatibility state and owned manifest' {
         $state.extension.canRun | Should Be $false
         $state.mumbleLink.canRun | Should Be $true
         $state.apiCache.canRun | Should Be $true
+    }
+}
+
+Describe 'Patcher 2 real production authorization path' {
+    It 'preserves exact-build compatible authorization through real startup and ordinary production checks' {
+        $statePath = Join-Path $TestDrive 'same-build-production-state.json'
+        Write-GW2CitadelPatcher2State -Path $statePath -Decisions (New-TestPatcher2Decisions -GameBuild '170001' -Compatible) | Out-Null
+        $arguments = @{
+            CurrentVersion = $currentPreviewVersion
+            ManifestPath = $previewManifestPath
+            SignaturePath = "$previewManifestPath.sig"
+            PublicKeyPath = $publicSigningKeyPath
+            UpdaterRoot = (Join-Path $TestDrive 'same-build-production-updater')
+            GameBuild = '170001'
+            CompatibilityStatePath = $statePath
+            InstalledArcVersion = 'current-version'
+            InstalledArcMd5 = 'current-md5'
+            MetadataAction = { [pscustomobject]@{ Version = 'current-version'; Md5 = 'current-md5' } }
+        }
+
+        Invoke-GW2CitadelProductionUpdateCheck @arguments | Out-Null
+        Invoke-GW2CitadelProductionUpdateCheck @arguments | Out-Null
+
+        $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+        $state.gw2Build.observedVersion | Should Be '170001'
+        $state.extension.state | Should Be 'Compatible'
+        $state.extension.canRun | Should Be $true
+    }
+
+    It 'leaves a changed build pending through the real production helper when only unpublished evidence exists' {
+        $statePath = Join-Path $TestDrive 'changed-build-production-state.json'
+        Write-GW2CitadelPatcher2State -Path $statePath -Decisions (New-TestPatcher2Decisions -GameBuild '170000' -Compatible) | Out-Null
+
+        Invoke-GW2CitadelProductionUpdateCheck -CurrentVersion $currentPreviewVersion -ManifestPath $previewManifestPath -SignaturePath "$previewManifestPath.sig" -Patcher2ManifestPath $patcher2ManifestPath -Patcher2SignaturePath "$patcher2ManifestPath.sig" -PublicKeyPath $publicSigningKeyPath -UpdaterRoot (Join-Path $TestDrive 'changed-build-production-updater') -GameBuild '170001' -CompatibilityStatePath $statePath -InstalledArcVersion 'current-version' -InstalledArcMd5 'current-md5' -MetadataAction { [pscustomobject]@{ Version = 'current-version'; Md5 = 'current-md5' } } | Out-Null
+
+        $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+        $state.gw2Build.observedVersion | Should Be '170001'
+        $state.extension.state | Should Be 'Pending'
+        $state.extension.canRun | Should Be $false
+        $state.mumbleLink.canRun | Should Be $true
+        $state.apiCache.canRun | Should Be $true
+    }
+
+    It 'promotes pending only from a verified published manifest matching the observed build and live bytes' {
+        $caseRoot = Join-Path $TestDrive 'signed-patcher2-promotion'
+        $gameRoot = Join-Path $caseRoot 'game'
+        $installRoot = Join-Path $caseRoot 'install'
+        New-Item -ItemType Directory -Path $gameRoot, $installRoot -Force | Out-Null
+        $officialPath = Join-Path $gameRoot 'd3d11.dll'
+        $extensionPath = Join-Path $gameRoot 'arcdps_gw2citadel.dll'
+        $clientPath = Join-Path $installRoot 'GW2Citadel.exe'
+        New-TestProviderPe -Path $officialPath -Exports @('D3D11CreateDevice')
+        New-TestProviderPe -Path $extensionPath -Exports @('get_init_addr', 'get_release_addr')
+        Set-Content -LiteralPath $clientPath -Value 'ephemeral owned client test bytes'
+
+        $manifestPath = Join-Path $caseRoot 'authorized-patcher2.json'
+        $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+        $manifest.published = $true
+        $manifest.dataClassification = 'non-production ephemeral signed test evidence'
+        foreach ($asset in @($manifest.ownedAssets)) {
+            $source = if ($asset.name -ceq 'GW2Citadel.exe') { $clientPath } else { $extensionPath }
+            $asset.sha256 = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+            $asset.size = (Get-Item -LiteralPath $source).Length
+            $asset.compatibleGw2Build.minimum = 170001
+            $asset.compatibleGw2Build.maximum = 170001
+        }
+        $manifest | Add-Member -NotePropertyName compatibilityEvidence -NotePropertyValue @(
+            [pscustomobject]@{
+                gameBuild = '170001'
+                officialArcDpsSha256 = (Get-FileHash -LiteralPath $officialPath -Algorithm SHA256).Hash
+                ownedExtensionSha256 = (Get-FileHash -LiteralPath $extensionPath -Algorithm SHA256).Hash
+                companionProtocol = 2
+            }
+        ) -Force
+        Write-TestSignedPatcher2Manifest -Manifest $manifest -Path $manifestPath
+        $statePath = Join-Path $caseRoot 'compatibility.json'
+        Write-GW2CitadelPatcher2State -Path $statePath -Decisions (New-GW2CitadelUnknownBuildDecisions -GameBuild '170001') | Out-Null
+
+        Invoke-GW2CitadelProductionUpdateCheck -CurrentVersion $currentPreviewVersion -ManifestPath $previewManifestPath -SignaturePath "$previewManifestPath.sig" -Patcher2ManifestPath $manifestPath -Patcher2SignaturePath "$manifestPath.sig" -PublicKeyPath $publicSigningKeyPath -UpdaterRoot (Join-Path $caseRoot 'updater') -GameBuild '170001' -GamePath $gameRoot -InstallRoot $installRoot -CompatibilityStatePath $statePath -InstalledArcVersion 'current-version' -InstalledArcMd5 'current-md5' -MetadataAction { [pscustomobject]@{ Version = 'current-version'; Md5 = 'current-md5' } } | Out-Null
+
+        $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+        @($state.PSObject.Properties.Name | Where-Object { $_ -in @('gw2Build', 'officialArcDps', 'extension', 'companionProtocol', 'mumbleLink', 'apiCache', 'recognitionData', 'reportSchema') }).Count | Should Be 8
+        $state.gw2Build.observedVersion | Should Be '170001'
+        foreach ($name in @('gw2Build', 'officialArcDps', 'extension', 'companionProtocol')) {
+            $state.$name.state | Should Be 'Compatible'
+            $state.$name.canRun | Should Be $true
+        }
     }
 }
 
