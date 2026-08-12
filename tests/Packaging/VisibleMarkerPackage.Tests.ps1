@@ -289,6 +289,31 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
         (Test-Path -LiteralPath (Join-Path $case.GameRoot 'arcdps_bridge.dll')) | Should Be $false
     }
 
+    It 'blocks rename-and-replace races and never disables replacement bytes' {
+        $case = New-TestAddonMigrationCase -Name 'migration-provider-rename-race'
+        $script:providerRenameBlocked = $false
+        $script:providerRenameAttempted = $false
+
+        $result = Invoke-TestAddonMigration -Case $case -BeforeAtomicMoveAction {
+            param($journalPath, $operation)
+            if (-not $script:providerRenameAttempted -and $operation.Kind -ceq 'Install') {
+                $script:providerRenameAttempted = $true
+                try {
+                    Move-Item -LiteralPath (Join-Path $case.GameRoot 'arcdps_bridge.dll') -Destination (Join-Path $case.GameRoot 'arcdps_bridge.dll.raced')
+                    Set-Content -LiteralPath (Join-Path $case.GameRoot 'arcdps_bridge.dll') -Value 'unapproved replacement bytes'
+                }
+                catch [IO.IOException] { $script:providerRenameBlocked = $true }
+            }
+        }
+
+        $result.Status | Should Be 'Committed'
+        $script:providerRenameBlocked | Should Be $true
+        (Test-Path -LiteralPath (Join-Path $case.GameRoot 'arcdps_bridge.dll.raced')) | Should Be $false
+        $journal = Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json
+        $disabledBridge = @($journal.legacyProviders | Where-Object name -ceq 'arcdps_bridge.dll') | Select-Object -First 1
+        (Get-GW2CitadelFileSha256Strict -Path $disabledBridge.disabled) | Should Be $disabledBridge.sha256
+    }
+
     It 'restores the complete prior layout when extension validation fails' {
         $case = New-TestAddonMigrationCase -Name 'migration-validation-rollback'
         $priorExtensionHash = (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash
