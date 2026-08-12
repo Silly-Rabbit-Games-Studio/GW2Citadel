@@ -489,7 +489,7 @@ public sealed class PowerShellUpdateCheckRunner : IUpdateCheckRunner
     }
 }
 
-public sealed class PowerShellPendingInstallerLauncher : IPendingInstallerLauncher
+public sealed class PowerShellPendingInstallerLauncher : IOfficialArcDpsProofInstallerLauncher
 {
     private readonly string _baseDirectory;
     private readonly int _processId;
@@ -504,14 +504,36 @@ public sealed class PowerShellPendingInstallerLauncher : IPendingInstallerLaunch
 
     public void Launch()
     {
+        LaunchCore(null);
+    }
+
+    public void Launch(OfficialArcDpsProof proof)
+    {
+        ArgumentNullException.ThrowIfNull(proof);
+        LaunchCore(proof);
+    }
+
+    private void LaunchCore(OfficialArcDpsProof? proof)
+    {
         string script = Path.Combine(_baseDirectory, "GW2Citadel-Self-Repair.ps1");
         if (!File.Exists(script))
             return;
-        _ = PowerShellUpdateCheckRunner.StartPowerShell(
-            script,
+        var arguments = new System.Collections.Generic.List<string>
+        {
             "-InstallPendingUpdate",
             "-CurrentVersion", _version,
             "-InstallRoot", _baseDirectory,
-            "-WaitForProcessId", _processId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            "-WaitForProcessId", _processId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        };
+        if (proof is not null)
+        {
+            arguments.Add("-ArcDpsConsentPath");
+            arguments.Add(proof.Path);
+            arguments.Add("-ArcDpsConsentSha256");
+            arguments.Add(proof.Sha256);
+            arguments.Add("-ArcDpsConsentNonce");
+            arguments.Add(proof.Nonce);
+        }
+        _ = PowerShellUpdateCheckRunner.StartPowerShell(script, arguments.ToArray());
     }
 }

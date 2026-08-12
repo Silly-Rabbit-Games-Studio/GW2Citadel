@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text.Json;
 using GW2Citadel.Updates;
 using Xunit;
 
@@ -44,11 +45,30 @@ public sealed class UpdateNotificationTests : IDisposable
 
         Assert.False(confirmation.IsAuthorized());
 
-        confirmation.Authorize();
+        OfficialArcDpsProof proof = confirmation.Authorize();
 
         Assert.True(confirmation.IsAuthorized());
+        Assert.Equal(64, proof.Sha256.Length);
+        Assert.Equal(64, proof.Nonce.Length);
         File.AppendAllText(planPath, " ");
         Assert.False(confirmation.IsAuthorized());
+    }
+
+    [Fact]
+    public void EachExplicitConfirmationCreatesANewCryptographicNonce()
+    {
+        Directory.CreateDirectory(_root);
+        string planPath = Path.Combine(_root, "pending-update.json");
+        File.WriteAllText(planPath, "{\"providerEntries\":[{\"name\":\"arcDPS\"}]}");
+        var confirmation = new OfficialArcDpsConfirmation(planPath);
+
+        OfficialArcDpsProof first = confirmation.Authorize();
+        OfficialArcDpsProof second = confirmation.Authorize();
+
+        Assert.NotEqual(first.Nonce, second.Nonce);
+        Assert.NotEqual(first.Path, second.Path);
+        Assert.False(File.Exists(first.Path));
+        Assert.True(File.Exists(second.Path));
     }
 
     [Fact]
@@ -80,6 +100,41 @@ public sealed class UpdateNotificationTests : IDisposable
         new OfficialArcDpsConfirmation(planPath).Authorize();
         installer.Launch();
         Assert.Equal(1, inner.LaunchCount);
+        Assert.NotNull(inner.Proof);
+        Assert.Equal(64, inner.Proof!.Nonce.Length);
+    }
+
+    [Fact]
+    public void NotificationIdentityIncludesAllVisibleAndActionFields()
+    {
+        UpdateNotification first = UpdateNotification.ForActionRequired("First action");
+        UpdateNotification second = UpdateNotification.ForActionRequired("Second action");
+
+        Assert.NotEqual(first.Identity, second.Identity);
+        Assert.True(UpdateNotificationTransition.ShouldToast(first, second));
+        Assert.False(UpdateNotificationTransition.ShouldToast(second, second with { }));
+    }
+
+    [Fact]
+    public void MonitorReadsAndAcknowledgesDurableUpdateResult()
+    {
+        Directory.CreateDirectory(_root);
+        string resultPath = Path.Combine(_root, "last-update-result.json");
+        File.WriteAllText(
+            resultPath,
+            "{\"schemaVersion\":1,\"id\":\"result-1\",\"kind\":\"RolledBack\",\"title\":\"Update rolled back\",\"message\":\"Prior files restored.\",\"occurredUtc\":\"2026-08-11T20:00:00Z\",\"acknowledged\":false}");
+        var monitor = new UpdateNotificationMonitor(_root, () => CompatibleDecision());
+
+        UpdateNotification notice = monitor.Current;
+        Assert.Equal(UpdateNotificationKind.RolledBack, notice.Kind);
+        Assert.Equal("Prior files restored.", notice.Message);
+
+        monitor.AcknowledgeCurrentResult();
+
+        Assert.Equal(UpdateNotificationKind.Verified, monitor.Current.Kind);
+        Assert.True(File.Exists(resultPath));
+        using JsonDocument result = JsonDocument.Parse(File.ReadAllBytes(resultPath));
+        Assert.True(result.RootElement.GetProperty("acknowledged").GetBoolean());
     }
 
     [Fact]
@@ -132,9 +187,15 @@ public sealed class UpdateNotificationTests : IDisposable
             Compatible("1", "1"));
     }
 
-    private sealed class RecordingInstaller : IPendingInstallerLauncher
+    private sealed class RecordingInstaller : IOfficialArcDpsProofInstallerLauncher
     {
         public int LaunchCount { get; private set; }
+        public OfficialArcDpsProof? Proof { get; private set; }
         public void Launch() => LaunchCount++;
+        public void Launch(OfficialArcDpsProof proof)
+        {
+            Proof = proof;
+            LaunchCount++;
+        }
     }
 }

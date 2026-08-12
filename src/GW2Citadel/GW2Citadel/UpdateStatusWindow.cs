@@ -95,7 +95,12 @@ public sealed class UpdateStatusWindow : Window
             Visibility = Visibility.Collapsed,
             Child = toastLayout
         };
-        dismiss.Click += (_, _) => _toast.Visibility = Visibility.Collapsed;
+        dismiss.Click += (_, _) =>
+        {
+            _monitor.AcknowledgeCurrentResult();
+            _toast.Visibility = Visibility.Collapsed;
+            RefreshStatus();
+        };
         AutomationProperties.SetLiveSetting(_toastMessage, AutomationLiveSetting.Polite);
         AutomationProperties.SetName(_toastMessage, "Update transition notification");
 
@@ -129,7 +134,10 @@ public sealed class UpdateStatusWindow : Window
     public void RefreshStatus()
     {
         UpdateNotification current = _monitor.Current;
-        bool transitioned = _shown is not null && _shown.Kind != current.Kind;
+        bool transitioned = ShouldShowTransition(
+            _shown,
+            current,
+            _monitor.HasUnacknowledgedResult);
         _persistentTitle.Text = current.Title;
         _persistentMessage.Text = current.Message;
         _action.Visibility = current.RequiresConfirmation ? Visibility.Visible : Visibility.Collapsed;
@@ -143,6 +151,12 @@ public sealed class UpdateStatusWindow : Window
         SizeToContent = SizeToContent.Height;
         PositionBelowMap();
     }
+
+    public static bool ShouldShowTransition(
+        UpdateNotification? previous,
+        UpdateNotification current,
+        bool hasUnacknowledgedResult = false) =>
+        UpdateNotificationTransition.ShouldToast(previous, current, hasUnacknowledgedResult);
 
     private void ConfirmOfficialArcDps(object sender, RoutedEventArgs e)
     {

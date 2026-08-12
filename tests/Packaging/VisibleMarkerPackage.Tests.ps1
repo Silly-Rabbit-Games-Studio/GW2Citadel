@@ -100,6 +100,103 @@ function Write-TestSignedMigrationManifest {
     finally { $key.Dispose() }
 }
 
+function New-TestArcDpsConsentProof {
+    param(
+        [Parameter(Mandatory = $true)][string]$PendingPlanPath,
+        [Parameter(Mandatory = $true)][string]$UpdaterRoot
+    )
+
+    $nonceBytes = [byte[]]::new(32)
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($nonceBytes) }
+    finally { $rng.Dispose() }
+    $nonce = ([BitConverter]::ToString($nonceBytes)).Replace('-', '')
+    $consentRoot = Join-Path $UpdaterRoot 'official-arcdps-consents'
+    New-Item -ItemType Directory -Path $consentRoot -Force | Out-Null
+    $path = Join-Path $consentRoot ("$nonce.json")
+    [ordered]@{
+        schemaVersion = 2
+        pendingPlanSha256 = (Get-FileHash -LiteralPath $PendingPlanPath -Algorithm SHA256).Hash
+        nonce = $nonce
+        confirmedAt = [datetimeoffset]::UtcNow.ToString('o')
+    } | ConvertTo-Json | Set-Content -LiteralPath $path -Encoding UTF8
+    [pscustomobject]@{
+        Path = $path
+        Sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+        Nonce = $nonce
+    }
+}
+
+Describe 'Official arcDPS one-time helper consent boundary' -Tag UpdateConsent {
+    BeforeEach {
+        Mock Assert-GW2CitadelPendingAuthorization { return $null }
+        $script:consentUpdater = Join-Path $TestDrive ('consent-' + [guid]::NewGuid().ToString('N'))
+        $script:consentInstall = Join-Path $script:consentUpdater 'install'
+        $script:consentData = Join-Path $script:consentUpdater 'data'
+        $script:consentPlan = Join-Path $script:consentUpdater 'pending-update.json'
+        $script:consentStaged = Join-Path $script:consentUpdater 'staged-arcdps.dll'
+        $script:consentTarget = Join-Path $script:consentUpdater 'outside-trusted-root\d3d11.dll'
+        New-Item -ItemType Directory -Path $script:consentUpdater, $script:consentInstall, $script:consentData -Force | Out-Null
+        Set-Content -LiteralPath $script:consentStaged -Value 'verified official bytes'
+        [ordered]@{
+            version = '0.2.0-preview.5'
+            manifestPath = 'test'
+            signaturePath = 'test'
+            providerEntries = @([ordered]@{
+                name = 'arcDPS'
+                stagedPath = $script:consentStaged
+                targetPath = $script:consentTarget
+                sha256 = (Get-FileHash -LiteralPath $script:consentStaged -Algorithm SHA256).Hash
+            })
+        } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $script:consentPlan -Encoding UTF8
+    }
+
+    It 'refuses direct helper invocation for official arcDPS without a proof' {
+        { Install-GW2CitadelPendingUpdate -PendingPlanPath $script:consentPlan -CurrentVersion '0.2.0-preview.4' -InstallRoot $script:consentInstall -DataRoot $script:consentData -RunningProcessNames @() } | Should Throw
+        (Test-Path -LiteralPath $script:consentTarget) | Should Be $false
+    }
+
+    It 'refuses a real script entry invocation without official arcDPS proof' {
+        $stdout = Join-Path $script:consentUpdater 'cli.stdout.txt'
+        $stderr = Join-Path $script:consentUpdater 'cli.stderr.txt'
+        $process = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+            '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $repairScript,
+            '-InstallPendingUpdate', '-PendingPlanPath', $script:consentPlan,
+            '-CurrentVersion', '0.2.0-preview.4', '-InstallRoot', $script:consentInstall
+        ) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        $output = (Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue)
+
+        $process.ExitCode | Should Not Be 0
+        ($output | Out-String) | Should Match 'explicit one-time confirmation'
+        (Test-Path -LiteralPath $script:consentTarget) | Should Be $false
+        $result = Get-Content -LiteralPath (Join-Path $script:consentUpdater 'last-update-result.json') -Raw | ConvertFrom-Json
+        $result.kind | Should Be 'ActionRequired'
+        $result.acknowledged | Should Be $false
+    }
+
+    It 'rejects a replaced pending plan and consumes the attempted proof' {
+        $proof = New-TestArcDpsConsentProof -PendingPlanPath $script:consentPlan -UpdaterRoot $script:consentUpdater
+        Add-Content -LiteralPath $script:consentPlan -Value ' '
+
+        { Install-GW2CitadelPendingUpdate -PendingPlanPath $script:consentPlan -CurrentVersion '0.2.0-preview.4' -InstallRoot $script:consentInstall -DataRoot $script:consentData -RunningProcessNames @() -ArcDpsConsentPath $proof.Path -ArcDpsConsentSha256 $proof.Sha256 -ArcDpsConsentNonce $proof.Nonce } | Should Throw
+
+        (Test-Path -LiteralPath $proof.Path) | Should Be $false
+        (Test-Path -LiteralPath $script:consentTarget) | Should Be $false
+    }
+
+    It 'atomically consumes proof before mutation and refuses replay or identical-plan reappearance' {
+        Mock Install-GW2CitadelProviderSet { throw 'injected failure after consent consumption' }
+        $original = Get-Content -LiteralPath $script:consentPlan -Raw
+        $proof = New-TestArcDpsConsentProof -PendingPlanPath $script:consentPlan -UpdaterRoot $script:consentUpdater
+
+        { Install-GW2CitadelPendingUpdate -PendingPlanPath $script:consentPlan -CurrentVersion '0.2.0-preview.4' -InstallRoot $script:consentInstall -DataRoot $script:consentData -RunningProcessNames @() -ArcDpsConsentPath $proof.Path -ArcDpsConsentSha256 $proof.Sha256 -ArcDpsConsentNonce $proof.Nonce } | Should Throw
+        (Test-Path -LiteralPath $proof.Path) | Should Be $false
+
+        Set-Content -LiteralPath $script:consentPlan -Value $original -NoNewline
+        { Install-GW2CitadelPendingUpdate -PendingPlanPath $script:consentPlan -CurrentVersion '0.2.0-preview.4' -InstallRoot $script:consentInstall -DataRoot $script:consentData -RunningProcessNames @() -ArcDpsConsentPath $proof.Path -ArcDpsConsentSha256 $proof.Sha256 -ArcDpsConsentNonce $proof.Nonce } | Should Throw
+    }
+}
+
 Describe 'Transactional simplify-installation migration' -Tag Migration {
     function New-TestAddonMigrationCase {
         param([Parameter(Mandatory = $true)][string]$Name)
@@ -1469,6 +1566,9 @@ Describe 'Updater scheduler and staging' {
 
         $result.Status | Should Be 'Installed'
         (Test-Path -LiteralPath $plan) | Should Be $false
+        $lastResult = Get-Content -LiteralPath (Join-Path $TestDrive 'last-update-result.json') -Raw | ConvertFrom-Json
+        $lastResult.kind | Should Be 'Installed'
+        $lastResult.acknowledged | Should Be $false
     }
 
     It 'rejects provider entries that are not authorized by the signed pending manifest' {
@@ -1558,7 +1658,6 @@ Describe 'Updater scheduler and staging' {
         (Get-Content -LiteralPath (Join-Path $dataRoot 'marker-cache\recognition\old.bin') -Raw).Trim() | Should Be 'old cache'
         (Test-Path -LiteralPath $planPath -PathType Leaf) | Should Be $true
         (Test-Path -LiteralPath (Join-Path $TestDrive 'arc-observation-state.json')) | Should Be $false
-
         $retry = Install-GW2CitadelPendingUpdate -PendingPlanPath $planPath -CurrentVersion '0.2.0-preview.4' -InstallRoot $install -DataRoot $dataRoot -RunningProcessNames @()
         $retry.Status | Should Be 'Installed'
         (Get-Content -LiteralPath (Join-Path $install 'GW2Citadel.dll') -Raw).Trim() | Should Be 'new application'
@@ -1598,6 +1697,9 @@ Describe 'Updater scheduler and staging' {
         ((Get-Content -LiteralPath (Join-Path $dataRoot 'marker-cache\cache-schema.json') -Raw | ConvertFrom-Json).schemaVersion) | Should Be 0
         (Get-Content -LiteralPath (Join-Path $dataRoot 'marker-cache\recognition\old.bin') -Raw).Trim() | Should Be 'old cache'
         (Test-Path -LiteralPath $planPath -PathType Leaf) | Should Be $true
+        $rollbackResult = Get-Content -LiteralPath (Join-Path $TestDrive 'last-update-result.json') -Raw | ConvertFrom-Json
+        $rollbackResult.kind | Should Be 'RolledBack'
+        $rollbackResult.acknowledged | Should Be $false
     }
 }
 
@@ -1650,6 +1752,7 @@ Describe 'Crash-safe updater recovery basics' {
         (Get-Content -LiteralPath $target -Raw).Trim() | Should Be 'before crash'
         (Test-Path -LiteralPath $journalPath) | Should Be $false
         $journal.Status | Should Be 'Prepared'
+        (Get-Content -LiteralPath (Join-Path $backupRoot 'last-update-result.json') -Raw | ConvertFrom-Json).kind | Should Be 'RolledBack'
     }
 
     It 'does not restore an incomplete transaction while Guild Wars 2 is active' {

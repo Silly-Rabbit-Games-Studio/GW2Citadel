@@ -22,6 +22,9 @@ param(
     [string]$PendingPlanPath,
     [string]$MigrationConsentPath,
     [string]$MigrationConsentSha256,
+    [string]$ArcDpsConsentPath,
+    [string]$ArcDpsConsentSha256,
+    [string]$ArcDpsConsentNonce,
     [int]$WaitForProcessId = 0,
     [string]$RelaunchPath
 )
@@ -3438,6 +3441,9 @@ function Recover-GW2CitadelIncompleteTransaction {
         $errors = @(Restore-GW2CitadelCoordinatedInstallJournal -Journal $journal -ProcessIdentityAction $ProcessIdentityAction)
         if ($errors.Count -gt 0) { throw "Incomplete update recovery failed: $($errors -join '; ')" }
         Set-GW2CitadelCoordinatedJournalStatus -Journal $journal -Status 'Recovered'
+        if (-not [string]::IsNullOrWhiteSpace($UpdaterRoot)) {
+            Write-GW2CitadelLastUpdateResult -UpdaterRoot $UpdaterRoot -Kind 'RolledBack' -Title 'Update rolled back' -Message 'The previous verified installation was restored during startup recovery.'
+        }
         Remove-GW2CitadelTransactionJournal -Path $JournalPath
         return [pscustomobject]@{ Status = 'Recovered' }
     }
@@ -3508,6 +3514,29 @@ function Complete-GW2CitadelPendingPlan {
     catch { }
 }
 
+function Write-GW2CitadelLastUpdateResult {
+    param(
+        [Parameter(Mandatory = $true)][string]$UpdaterRoot,
+        [Parameter(Mandatory = $true)][ValidateSet('Installed', 'RolledBack', 'ActionRequired')][string]$Kind,
+        [Parameter(Mandatory = $true)][string]$Title,
+        [Parameter(Mandatory = $true)][string]$Message
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Title) -or [string]::IsNullOrWhiteSpace($Message)) {
+        throw 'A durable update result requires a title and message.'
+    }
+    $path = Join-Path ([IO.Path]::GetFullPath($UpdaterRoot)) 'last-update-result.json'
+    Write-GW2CitadelDurableJson -Path $path -Value ([ordered]@{
+        schemaVersion = 1
+        id = [guid]::NewGuid().ToString('N')
+        kind = $Kind
+        title = $Title
+        message = $Message
+        occurredUtc = [datetimeoffset]::UtcNow.ToString('o')
+        acknowledged = $false
+    })
+}
+
 function Save-GW2CitadelPackagePendingPlan {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -3543,6 +3572,9 @@ function Install-GW2CitadelPendingUpdate {
         [string]$BackupRoot,
         [string]$DataRoot = (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'GW2Citadel'),
         [string]$PublicKeyPath = (Join-Path $script:GW2CitadelScriptRoot 'trust\visible-marker-preview-signing-public.cer'),
+        [string]$ArcDpsConsentPath,
+        [string]$ArcDpsConsentSha256,
+        [string]$ArcDpsConsentNonce,
         [string[]]$RunningProcessNames = (Get-GW2CitadelRunningProcessNames),
         [scriptblock]$ProcessIdentityAction
     )
@@ -3556,6 +3588,9 @@ function Install-GW2CitadelPendingUpdate {
     if (-not (Test-GW2CitadelPathWithinRoot -Root $planDirectory -Path $BackupRoot)) {
         throw 'The canonical updater backup directory has unsafe or reparse-point filesystem ancestry.'
     }
+    $consumedArcDpsConsentPath = $null
+    $authorizedArcDpsPlanSha256 = $null
+    $outcomeWritten = $false
     $mutex = Enter-GW2CitadelAppInstallMutex -LockPath (Join-Path $planDirectory 'app-install.lock')
     if (-not $mutex) { throw 'Another GW2Citadel application or installer owns the install window.' }
     try {
@@ -3572,10 +3607,48 @@ function Install-GW2CitadelPendingUpdate {
             return [pscustomobject]@{ Status = 'Already installed' }
         }
         $plan = Get-Content -LiteralPath $PendingPlanPath -Raw | ConvertFrom-Json
-        Assert-GW2CitadelPendingAuthorization -Plan $plan -CurrentVersion $CurrentVersion -InstallRoot $InstallRoot -DataRoot $DataRoot -PublicKeyPath $PublicKeyPath | Out-Null
         $packageResult = $null
         $providerResult = $null
         $providerEntries = @($plan.providerEntries | Where-Object { $null -ne $_ })
+        $containsOfficialArcDps = @($providerEntries | Where-Object { [string]$_.name -ceq 'arcDPS' }).Count -gt 0
+        if ($containsOfficialArcDps) {
+            if ([string]::IsNullOrWhiteSpace($ArcDpsConsentPath) -or
+                -not (Test-GW2CitadelSha256 -Value $ArcDpsConsentSha256) -or
+                $ArcDpsConsentNonce -notmatch '^[A-Fa-f0-9]{64}$') {
+                throw 'Official arcDPS installation requires explicit one-time confirmation.'
+            }
+            $consentRoot = Join-Path $planDirectory 'official-arcdps-consents'
+            $fullConsentPath = [IO.Path]::GetFullPath($ArcDpsConsentPath)
+            if (-not (Test-GW2CitadelPathWithinRoot -Root $consentRoot -Path $fullConsentPath) -or
+                -not (Test-Path -LiteralPath $fullConsentPath -PathType Leaf)) {
+                throw 'Official arcDPS confirmation proof is missing or invalid.'
+            }
+            try {
+                $consumedRoot = Join-Path $consentRoot '.consumed'
+                New-Item -ItemType Directory -Path $consumedRoot -Force | Out-Null
+                $consumedArcDpsConsentPath = Join-Path $consumedRoot ("$ArcDpsConsentNonce-$([guid]::NewGuid().ToString('N')).json")
+                Move-Item -LiteralPath $fullConsentPath -Destination $consumedArcDpsConsentPath
+                if (-not (Test-Path -LiteralPath $consumedArcDpsConsentPath -PathType Leaf) -or
+                    (Get-FileHash -LiteralPath $consumedArcDpsConsentPath -Algorithm SHA256).Hash -cne $ArcDpsConsentSha256) {
+                    throw 'Official arcDPS confirmation could not be consumed atomically.'
+                }
+                $proof = Get-Content -LiteralPath $consumedArcDpsConsentPath -Raw | ConvertFrom-Json
+                if ($proof.schemaVersion -ne 2 -or
+                    [string]$proof.nonce -cne $ArcDpsConsentNonce -or
+                    -not (Test-GW2CitadelSha256 -Value ([string]$proof.pendingPlanSha256)) -or
+                    (Get-FileHash -LiteralPath $PendingPlanPath -Algorithm SHA256).Hash -cne [string]$proof.pendingPlanSha256) {
+                    throw 'Official arcDPS confirmation does not match the current pending plan.'
+                }
+                $authorizedArcDpsPlanSha256 = [string]$proof.pendingPlanSha256
+            }
+            catch {
+                if (Test-Path -LiteralPath $fullConsentPath -PathType Leaf) {
+                    Remove-Item -LiteralPath $fullConsentPath -Force -ErrorAction SilentlyContinue
+                }
+                throw
+            }
+        }
+        Assert-GW2CitadelPendingAuthorization -Plan $plan -CurrentVersion $CurrentVersion -InstallRoot $InstallRoot -DataRoot $DataRoot -PublicKeyPath $PublicKeyPath | Out-Null
         $targets = @($providerEntries | ForEach-Object { $_.targetPath })
         $providerEntriesToInstall = @()
         $packageInventory = @()
@@ -3623,9 +3696,23 @@ function Install-GW2CitadelPendingUpdate {
             $targets += $statePath
         }
         Assert-GW2CitadelInstallAllowed -RunningProcessNames @(& $ProcessIdentityAction)
+        $pendingPlanSha256 = (Get-FileHash -LiteralPath $PendingPlanPath -Algorithm SHA256).Hash
+        if ($containsOfficialArcDps) {
+            if (-not (Test-Path -LiteralPath $consumedArcDpsConsentPath -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $consumedArcDpsConsentPath -Algorithm SHA256).Hash -cne $ArcDpsConsentSha256) {
+                throw 'Official arcDPS confirmation proof is no longer valid.'
+            }
+            $finalProof = Get-Content -LiteralPath $consumedArcDpsConsentPath -Raw | ConvertFrom-Json
+            if ($finalProof.schemaVersion -ne 2 -or
+                [string]$finalProof.nonce -cne $ArcDpsConsentNonce -or
+                [string]$finalProof.pendingPlanSha256 -cne $authorizedArcDpsPlanSha256 -or
+                $pendingPlanSha256 -cne $authorizedArcDpsPlanSha256) {
+                throw 'Official arcDPS confirmation does not match the final pending plan.'
+            }
+        }
         $additionalTrustedRoots = @()
         if (-not [string]::IsNullOrWhiteSpace([string]$plan.gamePath)) { $additionalTrustedRoots += [string]$plan.gamePath }
-        $journal = New-GW2CitadelCoordinatedInstallJournal -Targets $targets -BackupRoot $BackupRoot -JournalPath $journalPath -InstallRoot $InstallRoot -DataRoot $DataRoot -UpdaterRoot $planDirectory -PendingPlanPath $PendingPlanPath -AdditionalTrustedRoots $additionalTrustedRoots -GameBuild ([string]$plan.gameBuild) -CompatibilitySetId ([string]$plan.compatibilitySetId) -PendingPlanSha256 ((Get-FileHash -LiteralPath $PendingPlanPath -Algorithm SHA256).Hash)
+        $journal = New-GW2CitadelCoordinatedInstallJournal -Targets $targets -BackupRoot $BackupRoot -JournalPath $journalPath -InstallRoot $InstallRoot -DataRoot $DataRoot -UpdaterRoot $planDirectory -PendingPlanPath $PendingPlanPath -AdditionalTrustedRoots $additionalTrustedRoots -GameBuild ([string]$plan.gameBuild) -CompatibilitySetId ([string]$plan.compatibilitySetId) -PendingPlanSha256 $pendingPlanSha256
         try {
             if ($plan.packagePath) {
                 $packageResult = Install-GW2CitadelStagedPackage -PackagePath $plan.packagePath -ExpectedPackageSha256 $plan.packageSha256 -InstallRoot $InstallRoot -BackupRoot (Join-Path $BackupRoot 'package-transactions') -DataRoot $DataRoot -RunningProcessNames @() -ProcessIdentityAction $ProcessIdentityAction
@@ -3642,21 +3729,38 @@ function Install-GW2CitadelPendingUpdate {
             $installError = $_.Exception
             $rollbackErrors = @(Restore-GW2CitadelCoordinatedInstallJournal -Journal $journal -ProcessIdentityAction $ProcessIdentityAction)
             if ($rollbackErrors.Count -gt 0) {
+                Write-GW2CitadelLastUpdateResult -UpdaterRoot $planDirectory -Kind 'ActionRequired' -Title 'Action required' -Message "Update rollback was incomplete: $($rollbackErrors -join '; ')"
+                $outcomeWritten = $true
                 throw "Coordinated update failed and rollback was incomplete: $($rollbackErrors -join '; '). Original error: $($installError.Message)"
             }
             Set-GW2CitadelCoordinatedJournalStatus -Journal $journal -Status 'Recovered'
+            Write-GW2CitadelLastUpdateResult -UpdaterRoot $planDirectory -Kind 'RolledBack' -Title 'Update rolled back' -Message 'The previous verified installation was restored after an update could not complete.'
+            $outcomeWritten = $true
             Remove-GW2CitadelTransactionJournal -Path $journalPath
             throw $installError
         }
         Complete-GW2CitadelPendingPlan -Path $PendingPlanPath
         Remove-GW2CitadelTransactionJournal -Path $journalPath
+        Write-GW2CitadelLastUpdateResult -UpdaterRoot $planDirectory -Kind 'Installed' -Title 'Update installed' -Message 'The verified update was installed successfully.'
+        $outcomeWritten = $true
         return [pscustomobject]@{
             Status = 'Installed'
             Package = $packageResult
             Providers = $providerResult
         }
     }
-    finally { $mutex.Dispose() }
+    catch {
+        if (-not $outcomeWritten) {
+            Write-GW2CitadelLastUpdateResult -UpdaterRoot $planDirectory -Kind 'ActionRequired' -Title 'Action required' -Message ("The pending update could not complete: " + $_.Exception.Message)
+        }
+        throw
+    }
+    finally {
+        if ($consumedArcDpsConsentPath -and (Test-Path -LiteralPath $consumedArcDpsConsentPath -PathType Leaf)) {
+            Remove-Item -LiteralPath $consumedArcDpsConsentPath -Force -ErrorAction SilentlyContinue
+        }
+        $mutex.Dispose()
+    }
 }
 
 function Get-GW2CitadelVerifiedRemoteManifest {
@@ -4162,7 +4266,7 @@ if (-not $LibraryMode) {
         if ([string]::IsNullOrWhiteSpace($PendingPlanPath)) { $PendingPlanPath = Join-Path (Get-GW2CitadelUpdaterRoot) 'pending-update.json' }
         if (Test-Path -LiteralPath $PendingPlanPath -PathType Leaf) {
             Wait-GW2CitadelClosedInstallWindow -ProcessId $WaitForProcessId
-            Install-GW2CitadelPendingUpdate -PendingPlanPath $PendingPlanPath -CurrentVersion $CurrentVersion -InstallRoot $InstallRoot | Format-List | Out-Host
+            Install-GW2CitadelPendingUpdate -PendingPlanPath $PendingPlanPath -CurrentVersion $CurrentVersion -InstallRoot $InstallRoot -ArcDpsConsentPath $ArcDpsConsentPath -ArcDpsConsentSha256 $ArcDpsConsentSha256 -ArcDpsConsentNonce $ArcDpsConsentNonce | Format-List | Out-Host
         }
     }
     elseif ($RunUpdateScheduler) {
