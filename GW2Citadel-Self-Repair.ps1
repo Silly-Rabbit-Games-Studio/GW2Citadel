@@ -1531,6 +1531,54 @@ function Assert-GW2CitadelMigrationConsentUnchanged {
     }
 }
 
+function Get-GW2CitadelOpenStreamSha256 {
+    param([Parameter(Mandatory = $true)][IO.FileStream]$Stream)
+
+    $position = $Stream.Position
+    try {
+        $Stream.Position = 0
+        $hashAlgorithm = [Security.Cryptography.SHA256]::Create()
+        try { return [BitConverter]::ToString($hashAlgorithm.ComputeHash($Stream)).Replace('-', '') }
+        finally { $hashAlgorithm.Dispose() }
+    }
+    finally { $Stream.Position = $position }
+}
+
+function Enter-GW2CitadelMigrationProviderLocks {
+    param(
+        [Parameter(Mandatory = $true)]$Consent,
+        [Parameter(Mandatory = $true)][string]$GamePath
+    )
+
+    $locks = @()
+    try {
+        foreach ($entry in @($Consent.providers)) {
+            $name = [string]$entry.name
+            $path = Join-Path $GamePath $name
+            $stream = [IO.File]::Open(
+                $path,
+                [IO.FileMode]::Open,
+                [IO.FileAccess]::Read,
+                ([IO.FileShare]::Read -bor [IO.FileShare]::Delete))
+            $locks += [pscustomobject]@{
+                name = $name
+                path = $path
+                sha256 = [string]$entry.sha256
+                stream = $stream
+            }
+            if ((Get-GW2CitadelOpenStreamSha256 -Stream $stream) -cne [string]$entry.sha256) {
+                throw "A legacy provider changed while acquiring its approved-preview lock: $name"
+            }
+        }
+        Assert-GW2CitadelMigrationConsentUnchanged -Consent $Consent -GamePath $GamePath
+        return $locks
+    }
+    catch {
+        foreach ($lock in $locks) { if ($lock.stream) { $lock.stream.Dispose() } }
+        throw
+    }
+}
+
 function Add-GW2CitadelMigrationOperation {
     param(
         [Parameter(Mandatory = $true)]$Journal,
@@ -1854,6 +1902,7 @@ function Invoke-Patcher2Migration {
     $downloadTemp = $null
     $migrationMutex = $null
     $launchExclusionHandles = @()
+    $providerLocks = @()
     if ($StagedExtensionPath) {
         $verifiedSource = [IO.Path]::GetFullPath($StagedExtensionPath)
     }
@@ -1890,6 +1939,8 @@ function Invoke-Patcher2Migration {
         Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
         Assert-GW2CitadelMigrationConsentUnchanged -Consent $consent -GamePath $gameRoot
         Recover-Patcher2Migrations -GamePath $gameRoot -UpdaterRoot $updater
+        Assert-GW2CitadelMigrationConsentUnchanged -Consent $consent -GamePath $gameRoot
+        $providerLocks = @(Enter-GW2CitadelMigrationProviderLocks -Consent $consent -GamePath $gameRoot)
 
         $stamp = [datetime]::UtcNow.ToString("yyyyMMdd'T'HHmmss.fffffff'Z'", [Globalization.CultureInfo]::InvariantCulture)
         $migrationRoot = Join-Path $updater "migrations\$stamp"
@@ -1908,10 +1959,10 @@ function Invoke-Patcher2Migration {
         }
 
         $legacyEntries = @()
-        foreach ($providerName in $script:GW2CitadelSupersededProviders) {
+        foreach ($approvedProvider in @($consent.providers)) {
+            $providerName = [string]$approvedProvider.name
             $source = Join-Path $gameRoot $providerName
-            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { continue }
-            $sha256 = Get-GW2CitadelFileSha256Strict -Path $source
+            $sha256 = [string]$approvedProvider.sha256
             $backup = Join-Path $backupRoot $providerName
             Copy-GW2CitadelFileDurably -Source $source -Destination $backup
             if ((Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash -cne $sha256) {
@@ -2034,10 +2085,18 @@ function Invoke-Patcher2Migration {
             Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
             foreach ($entry in $legacyEntries) {
                 Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
-                if ((Get-FileHash -LiteralPath $entry.source -Algorithm SHA256).Hash -cne [string]$entry.sha256) {
+                $providerLock = @($providerLocks | Where-Object { $_.name -ceq $entry.name }) | Select-Object -First 1
+                if (-not $providerLock -or
+                    (Get-GW2CitadelOpenStreamSha256 -Stream $providerLock.stream) -cne [string]$entry.sha256 -or
+                    (Get-GW2CitadelFileSha256Strict -Path $entry.source) -cne [string]$entry.sha256) {
                     throw "A legacy provider changed after its backup: $($entry.name)"
                 }
                 Move-GW2CitadelMigrationAtomically -Journal $journal -Kind 'Disable' -Source $entry.source -Destination $entry.disabled -ProcessIdentityAction $ProcessIdentityAction -BeforeAtomicMoveAction $BeforeAtomicMoveAction -AfterAtomicMoveAction $AfterAtomicMoveAction
+                if ((Get-GW2CitadelOpenStreamSha256 -Stream $providerLock.stream) -cne [string]$entry.sha256) {
+                    throw "A disabled provider no longer matches its approved preview: $($entry.name)"
+                }
+                $providerLock.stream.Dispose()
+                $providerLock.stream = $null
             }
 
             Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
@@ -2066,6 +2125,7 @@ function Invoke-Patcher2Migration {
         # A downloaded source is outside the active add-on directory. Preserve it
         # as recovery evidence rather than deleting migration-related bytes.
         foreach ($handle in $launchExclusionHandles) { $handle.Dispose() }
+        foreach ($providerLock in $providerLocks) { if ($providerLock.stream) { $providerLock.stream.Dispose() } }
         if ($migrationMutex) { $migrationMutex.Dispose() }
     }
 }

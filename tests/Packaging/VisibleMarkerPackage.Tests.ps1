@@ -270,6 +270,25 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
         }
     }
 
+    It 'locks each consent-approved provider against writes through its exact disable move' {
+        $case = New-TestAddonMigrationCase -Name 'migration-provider-lock'
+        $script:providerWriteBlocked = $false
+        $script:providerWriteAttempted = $false
+
+        $result = Invoke-TestAddonMigration -Case $case -BeforeAtomicMoveAction {
+            param($journalPath, $operation)
+            if (-not $script:providerWriteAttempted -and $operation.Kind -ceq 'Install') {
+                $script:providerWriteAttempted = $true
+                try { Set-Content -LiteralPath (Join-Path $case.GameRoot 'arcdps_bridge.dll') -Value 'racing bytes' }
+                catch [IO.IOException] { $script:providerWriteBlocked = $true }
+            }
+        }
+
+        $result.Status | Should Be 'Committed'
+        $script:providerWriteBlocked | Should Be $true
+        (Test-Path -LiteralPath (Join-Path $case.GameRoot 'arcdps_bridge.dll')) | Should Be $false
+    }
+
     It 'restores the complete prior layout when extension validation fails' {
         $case = New-TestAddonMigrationCase -Name 'migration-validation-rollback'
         $priorExtensionHash = (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash
