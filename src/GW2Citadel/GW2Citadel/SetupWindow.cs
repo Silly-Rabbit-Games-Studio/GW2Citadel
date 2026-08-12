@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -212,6 +213,8 @@ public sealed class SetupWindow : Window
 		}
 		try
 		{
+			string consentPath = plan.WriteConsent();
+			string consentSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(consentPath)));
 			var start = new ProcessStartInfo
 			{
 				FileName = "powershell.exe",
@@ -224,7 +227,9 @@ public sealed class SetupWindow : Window
 			{
 				"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
 				"-SimplifyInstallation", "-GamePath", folder, "-InstallRoot", AppContext.BaseDirectory,
-				"-PublicKeyPath", publicKey, "-WaitForProcessId", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+				"-PublicKeyPath", publicKey, "-MigrationConsentPath", consentPath,
+				"-MigrationConsentSha256", consentSha256,
+				"-WaitForProcessId", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)
 			})
 				start.ArgumentList.Add(argument);
 			Process.Start(start);

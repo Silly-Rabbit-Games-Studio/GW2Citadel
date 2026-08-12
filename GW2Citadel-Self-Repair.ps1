@@ -20,6 +20,8 @@ param(
     [string]$UpdaterRoot,
     [string]$CompatibilityStatePath,
     [string]$PendingPlanPath,
+    [string]$MigrationConsentPath,
+    [string]$MigrationConsentSha256,
     [int]$WaitForProcessId = 0,
     [string]$RelaunchPath
 )
@@ -345,7 +347,8 @@ function Invoke-GW2CitadelPatcher2CompatibilityPromotion {
         [Parameter(Mandatory = $true)][string]$GameBuild,
         [Parameter(Mandatory = $true)][string]$GamePath,
         [Parameter(Mandatory = $true)][string]$InstallRoot,
-        [Parameter(Mandatory = $true)][string]$CompatibilityStatePath
+        [Parameter(Mandatory = $true)][string]$CompatibilityStatePath,
+        [IO.FileStream]$ClientReadStream
     )
 
     if ($Manifest.published -ne $true -or
@@ -369,9 +372,24 @@ function Invoke-GW2CitadelPatcher2CompatibilityPromotion {
     }
     foreach ($asset in @($Manifest.ownedAssets)) {
         $path = $ownedPaths[[string]$asset.name]
+        $observedSize = if ([string]$asset.name -ceq 'GW2Citadel.exe' -and $ClientReadStream) {
+            $ClientReadStream.Length
+        }
+        else { (Get-Item -LiteralPath $path).Length }
+        $observedSha256 = if ([string]$asset.name -ceq 'GW2Citadel.exe' -and $ClientReadStream) {
+            $position = $ClientReadStream.Position
+            try {
+                $ClientReadStream.Position = 0
+                $hashAlgorithm = [Security.Cryptography.SHA256]::Create()
+                try { [BitConverter]::ToString($hashAlgorithm.ComputeHash($ClientReadStream)).Replace('-', '') }
+                finally { $hashAlgorithm.Dispose() }
+            }
+            finally { $ClientReadStream.Position = $position }
+        }
+        else { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
         if (-not $path -or
-            (Get-Item -LiteralPath $path).Length -ne [long]$asset.size -or
-            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne [string]$asset.sha256) { return $false }
+            $observedSize -ne [long]$asset.size -or
+            $observedSha256 -cne [string]$asset.sha256) { return $false }
     }
     if ((Get-FileHash -LiteralPath $officialPath -Algorithm SHA256).Hash -cne [string]$evidence.officialArcDpsSha256 -or
         (Get-FileHash -LiteralPath $extensionPath -Algorithm SHA256).Hash -cne [string]$evidence.ownedExtensionSha256 -or
@@ -1428,6 +1446,91 @@ function Assert-GW2CitadelMigrationProcessesClosed {
     }
 }
 
+function Enter-GW2CitadelMigrationLaunchExclusion {
+    param(
+        [Parameter(Mandatory = $true)][string]$GamePath,
+        [Parameter(Mandatory = $true)][string]$InstallRoot
+    )
+
+    $handles = @()
+    try {
+        foreach ($name in @('Gw2-64.exe', 'Gw2.exe', 'ArenaNet.exe')) {
+            $path = Join-Path $GamePath $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+            $handles += [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        }
+        $citadelPath = Join-Path $InstallRoot 'GW2Citadel.exe'
+        if (Test-Path -LiteralPath $citadelPath -PathType Leaf) {
+            $handles += [IO.File]::Open($citadelPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        }
+        if ($handles.Count -eq 0) { throw 'No Guild Wars 2 executable was available for migration launch exclusion.' }
+        return $handles
+    }
+    catch {
+        foreach ($handle in $handles) { $handle.Dispose() }
+        throw
+    }
+}
+
+function Get-GW2CitadelMigrationConsent {
+    param(
+        [Parameter(Mandatory = $true)][string]$ConsentPath,
+        [Parameter(Mandatory = $true)][string]$GamePath,
+        [Parameter(Mandatory = $true)][string]$UpdaterRoot,
+        [Parameter(Mandatory = $true)][string]$ExpectedSha256
+    )
+
+    $fullPath = [IO.Path]::GetFullPath($ConsentPath)
+    $consentRoot = Join-Path $UpdaterRoot 'migration-consents'
+    if (-not (Test-GW2CitadelPathWithinRoot -Root $consentRoot -Path $fullPath) -or
+        -not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+        throw 'The simplify-installation preview consent is missing or outside its private updater root.'
+    }
+    if (-not (Test-GW2CitadelSha256 -Value $ExpectedSha256) -or
+        (Get-GW2CitadelFileSha256Strict -Path $fullPath) -cne $ExpectedSha256) {
+        throw 'The simplify-installation preview consent changed after approval.'
+    }
+    $consent = Get-Content -LiteralPath $fullPath -Raw | ConvertFrom-Json
+    if ([long]$consent.schemaVersion -ne 1 -or
+        [IO.Path]::GetFullPath([string]$consent.addonDirectory).TrimEnd('\') -ine [IO.Path]::GetFullPath($GamePath).TrimEnd('\')) {
+        throw 'The simplify-installation preview consent does not match this Guild Wars 2 directory.'
+    }
+    $entries = @($consent.providers)
+    $names = @($entries | ForEach-Object { [string]$_.name })
+    if (@($names | Select-Object -Unique).Count -ne $names.Count) {
+        throw 'The simplify-installation preview consent contains duplicate providers.'
+    }
+    foreach ($entry in $entries) {
+        $name = [string]$entry.name
+        if ($script:GW2CitadelSupersededProviders -cnotcontains $name -or -not (Test-GW2CitadelSha256 -Value ([string]$entry.sha256))) {
+            throw 'The simplify-installation preview consent contains a provider outside the exact allowlist.'
+        }
+    }
+    return $consent
+}
+
+function Assert-GW2CitadelMigrationConsentUnchanged {
+    param(
+        [Parameter(Mandatory = $true)]$Consent,
+        [Parameter(Mandatory = $true)][string]$GamePath
+    )
+
+    $approved = @{}
+    foreach ($entry in @($Consent.providers)) { $approved[[string]$entry.name] = [string]$entry.sha256 }
+    foreach ($name in $script:GW2CitadelSupersededProviders) {
+        $path = Join-Path $GamePath $name
+        $exists = Test-Path -LiteralPath $path -PathType Leaf
+        if ($approved.ContainsKey($name)) {
+            if (-not $exists -or (Get-GW2CitadelFileSha256Strict -Path $path) -cne [string]$approved[$name]) {
+                throw "A legacy provider changed after the approved preview: $name"
+            }
+        }
+        elseif ($exists) {
+            throw "A legacy provider appeared after the approved preview: $name"
+        }
+    }
+}
+
 function Add-GW2CitadelMigrationOperation {
     param(
         [Parameter(Mandatory = $true)]$Journal,
@@ -1687,6 +1790,8 @@ function Invoke-Patcher2Migration {
         [string]$GameBuild,
         [string]$StagedExtensionPath,
         [string]$CompatibilityStatePath,
+        [Parameter(Mandatory = $true)][string]$MigrationConsentPath,
+        [Parameter(Mandatory = $true)][string]$MigrationConsentSha256,
         [scriptblock]$ManifestDownloadAction,
         [scriptblock]$ExtensionDownloadAction,
         [scriptblock]$ProcessIdentityAction,
@@ -1713,6 +1818,7 @@ function Invoke-Patcher2Migration {
         throw 'Simplify installation requires trusted non-reparse game and updater roots.'
     }
     if (-not $ProcessIdentityAction) { $ProcessIdentityAction = { Get-GW2CitadelRunningProcessNames } }
+    $consent = Get-GW2CitadelMigrationConsent -ConsentPath $MigrationConsentPath -GamePath $gameRoot -UpdaterRoot $updater -ExpectedSha256 $MigrationConsentSha256
 
     # Trust is established before the migrations directory or any game file is touched.
     $manifest = if ($ManifestPath) {
@@ -1747,6 +1853,7 @@ function Invoke-Patcher2Migration {
     $verifiedSource = $null
     $downloadTemp = $null
     $migrationMutex = $null
+    $launchExclusionHandles = @()
     if ($StagedExtensionPath) {
         $verifiedSource = [IO.Path]::GetFullPath($StagedExtensionPath)
     }
@@ -1773,11 +1880,15 @@ function Invoke-Patcher2Migration {
         $migrationMutex = Enter-GW2CitadelAppInstallMutex -LockPath (Join-Path $updater 'app-install.lock')
         if (-not $migrationMutex) { throw 'Another GW2Citadel application or installer owns the migration window.' }
         Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
+        Assert-GW2CitadelMigrationConsentUnchanged -Consent $consent -GamePath $gameRoot
         if ((Get-GW2CitadelFileSha256Strict -Path $officialPath) -cne [string]$evidence.officialArcDpsSha256 -or
             (Get-GW2CitadelFileSha256Strict -Path $clientPath) -cne [string]$clientAsset.sha256 -or
             (Get-GW2CitadelFileSha256Strict -Path $verifiedSource) -cne [string]$extensionAsset.sha256) {
             throw 'A signed migration input changed while waiting for the closed-process install window.'
         }
+        $launchExclusionHandles = @(Enter-GW2CitadelMigrationLaunchExclusion -GamePath $gameRoot -InstallRoot $install)
+        Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
+        Assert-GW2CitadelMigrationConsentUnchanged -Consent $consent -GamePath $gameRoot
         Recover-Patcher2Migrations -GamePath $gameRoot -UpdaterRoot $updater
 
         $stamp = [datetime]::UtcNow.ToString("yyyyMMdd'T'HHmmss.fffffff'Z'", [Globalization.CultureInfo]::InvariantCulture)
@@ -1912,7 +2023,8 @@ function Invoke-Patcher2Migration {
             if ($ValidationAction) { $valid = $valid -and [bool](& $ValidationAction $extensionTarget $evidence) }
             if ($SimulateValidationFailure) { $valid = $false }
             if (-not $valid) { throw 'The owned extension startup or protocol validation failed.' }
-            if (-not (Invoke-GW2CitadelPatcher2CompatibilityPromotion -Manifest $manifest -GameBuild $GameBuild -GamePath $gameRoot -InstallRoot $install -CompatibilityStatePath $validatedCompatibilityPath)) {
+            $clientReadStream = @($launchExclusionHandles | Where-Object { [IO.Path]::GetFullPath($_.Name) -ieq $clientPath }) | Select-Object -First 1
+            if (-not (Invoke-GW2CitadelPatcher2CompatibilityPromotion -Manifest $manifest -GameBuild $GameBuild -GamePath $gameRoot -InstallRoot $install -CompatibilityStatePath $validatedCompatibilityPath -ClientReadStream $clientReadStream)) {
                 throw 'The installed owned extension did not pass the Patcher 2 compatibility validation gate.'
             }
             $journal.compatibility.publishedSha256 = Get-GW2CitadelFileSha256Strict -Path $validatedCompatibilityPath
@@ -1953,6 +2065,7 @@ function Invoke-Patcher2Migration {
     finally {
         # A downloaded source is outside the active add-on directory. Preserve it
         # as recovery evidence rather than deleting migration-related bytes.
+        foreach ($handle in $launchExclusionHandles) { $handle.Dispose() }
         if ($migrationMutex) { $migrationMutex.Dispose() }
     }
 }
@@ -3496,6 +3609,8 @@ if (-not $LibraryMode) {
             PublicKeyPath = $PublicKeyPath
             GameBuild = [string](Get-GW2CitadelOfficialGameBuild)
             CompatibilityStatePath = $CompatibilityStatePath
+            MigrationConsentPath = $MigrationConsentPath
+            MigrationConsentSha256 = $MigrationConsentSha256
         }
         if ($Patcher2ManifestPath) {
             $migrationArguments.ManifestPath = $Patcher2ManifestPath

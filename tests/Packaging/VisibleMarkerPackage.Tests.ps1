@@ -156,6 +156,20 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
         $manifestPath = Join-Path $caseRoot 'migration-patcher2.json'
         Write-TestSignedMigrationManifest -Manifest $manifest -Path $manifestPath
 
+        $consentRoot = Join-Path $updaterRoot 'migration-consents'
+        New-Item -ItemType Directory -Path $consentRoot -Force | Out-Null
+        $consentPath = Join-Path $consentRoot 'approved-preview.json'
+        [ordered]@{
+            schemaVersion = 1
+            addonDirectory = [IO.Path]::GetFullPath($gameRoot).TrimEnd('\')
+            providers = @($script:GW2CitadelSupersededProviders | ForEach-Object {
+                [ordered]@{
+                    name = $_
+                    sha256 = (Get-FileHash -LiteralPath (Join-Path $gameRoot $_) -Algorithm SHA256).Hash
+                }
+            })
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $consentPath -Encoding UTF8
+
         [pscustomobject]@{
             CaseRoot = $caseRoot
             GameRoot = $gameRoot
@@ -164,6 +178,8 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
             StagedExtension = $stagedExtension
             ManifestPath = $manifestPath
             SignaturePath = "$manifestPath.sig"
+            ConsentPath = $consentPath
+            ConsentSha256 = (Get-FileHash -LiteralPath $consentPath -Algorithm SHA256).Hash
         }
     }
 
@@ -187,6 +203,8 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
             PublicKeyPath = $publicSigningKeyPath
             GameBuild = '170001'
             StagedExtensionPath = $Case.StagedExtension
+            MigrationConsentPath = $Case.ConsentPath
+            MigrationConsentSha256 = $Case.ConsentSha256
             ProcessIdentityAction = $ProcessIdentityAction
             WaitAction = $WaitAction
             SimulateValidationFailure = $SimulateValidationFailure
@@ -220,6 +238,38 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
         [array]::IndexOf(@($journal.operations.kind), 'Validate') | Should BeLessThan ([array]::IndexOf(@($journal.operations.kind), 'Disable'))
     }
 
+    It 'rejects provider additions or hash drift from the approved preview before mutation' {
+        $case = New-TestAddonMigrationCase -Name 'migration-consent-drift'
+        $priorExtensionHash = (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash
+        Set-Content -LiteralPath (Join-Path $case.GameRoot 'arcdps_bridge.dll') -Value 'changed after approval'
+        $failure = $null
+
+        try { Invoke-TestAddonMigration -Case $case | Out-Null }
+        catch { $failure = $_ }
+
+        $failure.Exception.Message | Should Match 'preview|consent|changed'
+        (Test-Path -LiteralPath (Join-Path $case.UpdaterRoot 'migrations')) | Should Be $false
+        (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash | Should Be $priorExtensionHash
+        foreach ($provider in $script:GW2CitadelSupersededProviders) {
+            (Test-Path -LiteralPath (Join-Path $case.GameRoot $provider)) | Should Be $true
+        }
+    }
+
+    It 'rejects a changed consent artifact before mutation' {
+        $case = New-TestAddonMigrationCase -Name 'migration-consent-tamper'
+        Add-Content -LiteralPath $case.ConsentPath -Value 'tampered after approval'
+        $failure = $null
+
+        try { Invoke-TestAddonMigration -Case $case | Out-Null }
+        catch { $failure = $_ }
+
+        $failure.Exception.Message | Should Match 'consent changed'
+        (Test-Path -LiteralPath (Join-Path $case.UpdaterRoot 'migrations')) | Should Be $false
+        foreach ($provider in $script:GW2CitadelSupersededProviders) {
+            (Test-Path -LiteralPath (Join-Path $case.GameRoot $provider)) | Should Be $true
+        }
+    }
+
     It 'restores the complete prior layout when extension validation fails' {
         $case = New-TestAddonMigrationCase -Name 'migration-validation-rollback'
         $priorExtensionHash = (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash
@@ -233,7 +283,10 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
         catch { $failure = $_ }
 
         $failure.Exception.Message | Should Match 'validation'
-        $journal = Get-ChildItem -LiteralPath (Join-Path $case.UpdaterRoot 'migrations') -Recurse -Filter 'migration.json' | Select-Object -First 1
+        $journal = if (Test-Path -LiteralPath (Join-Path $case.UpdaterRoot 'migrations')) {
+            Get-ChildItem -LiteralPath (Join-Path $case.UpdaterRoot 'migrations') -Recurse -Filter 'migration.json' | Select-Object -First 1
+        }
+        else { $null }
         if ($journal) {
             ((Get-Content -LiteralPath $journal.FullName -Raw | ConvertFrom-Json).status) | Should Be 'Recovered'
         }
@@ -261,8 +314,10 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
 
     It 'waits for active game processes and rejects a process that races validation' {
         $case = New-TestAddonMigrationCase -Name 'migration-process-race'
+        $priorExtensionHash = (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash
         $script:processWaits = 0
         $script:validationReached = $false
+        $script:launchBlocked = $false
         $failure = $null
         try {
             Invoke-TestAddonMigration -Case $case `
@@ -272,12 +327,23 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
                     return @()
                 } `
                 -WaitAction { param($duration) $script:processWaits++ } `
-                -ValidationAction { $script:validationReached = $true; return $true }
+                -ValidationAction {
+                    try {
+                        $probe = [IO.File]::Open((Join-Path $case.GameRoot 'Gw2-64.exe'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+                        $probe.Dispose()
+                    }
+                    catch [IO.IOException] { $script:launchBlocked = $true }
+                    $script:validationReached = $true
+                    return $true
+                }
         }
         catch { $failure = $_ }
 
         $failure.Exception.Message | Should Match 'process'
         $script:processWaits | Should Be 1
+        $script:launchBlocked | Should Be $true
+        (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash | Should Be $priorExtensionHash
+        (Test-Path -LiteralPath (Join-Path $case.UpdaterRoot 'compatibility.json')) | Should Be $false
         foreach ($provider in @('arcdps_bridge.dll', 'arcdps_healing_stats.dll', 'd3d9_arcdps_table.dll', 'arcdps_unofficial_extras.dll')) {
             (Test-Path -LiteralPath (Join-Path $case.GameRoot $provider)) | Should Be $true
         }
@@ -327,7 +393,10 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
         foreach ($provider in @('arcdps_bridge.dll', 'arcdps_healing_stats.dll', 'd3d9_arcdps_table.dll', 'arcdps_unofficial_extras.dll')) {
             (Test-Path -LiteralPath (Join-Path $case.GameRoot $provider)) | Should Be $true
         }
-        $journal = Get-ChildItem -LiteralPath (Join-Path $case.UpdaterRoot 'migrations') -Recurse -Filter 'migration.json' | Select-Object -First 1
+        $journal = if (Test-Path -LiteralPath (Join-Path $case.UpdaterRoot 'migrations')) {
+            Get-ChildItem -LiteralPath (Join-Path $case.UpdaterRoot 'migrations') -Recurse -Filter 'migration.json' | Select-Object -First 1
+        }
+        else { $null }
         ((Get-Content -LiteralPath $journal.FullName -Raw | ConvertFrom-Json).status) | Should Be 'Recovered'
     }
 
@@ -364,7 +433,10 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
         finally { $locked.Dispose() }
 
         $failure | Should Not Be $null
-        $journal = Get-ChildItem -LiteralPath (Join-Path $case.UpdaterRoot 'migrations') -Recurse -Filter 'migration.json' | Select-Object -First 1
+        $journal = if (Test-Path -LiteralPath (Join-Path $case.UpdaterRoot 'migrations')) {
+            Get-ChildItem -LiteralPath (Join-Path $case.UpdaterRoot 'migrations') -Recurse -Filter 'migration.json' | Select-Object -First 1
+        }
+        else { $null }
         if ($journal) {
             ((Get-Content -LiteralPath $journal.FullName -Raw | ConvertFrom-Json).status) | Should Be 'Recovered'
         }

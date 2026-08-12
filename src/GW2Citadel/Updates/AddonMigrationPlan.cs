@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace GW2Citadel.Updates;
 
@@ -45,6 +47,52 @@ public sealed class AddonMigrationPlan
     public string AddonDirectory { get; }
     public string MigrationRoot { get; }
     public IReadOnlyList<MigrationOperation> Operations { get; }
+
+    public string WriteConsent(string? updaterRoot = null)
+    {
+        string root = Path.GetFullPath(updaterRoot ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "GW2Citadel",
+            "Updater"));
+        string consentRoot = Path.Combine(root, "migration-consents");
+        Directory.CreateDirectory(consentRoot);
+        string consentPath = Path.Combine(consentRoot, Guid.NewGuid().ToString("N") + ".json");
+        string incomingPath = Path.Combine(consentRoot, ".consent-" + Guid.NewGuid().ToString("N") + ".tmp");
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schemaVersion = 1,
+            addonDirectory = AddonDirectory,
+            providers = Operations
+                .Where(operation => operation.Kind == MigrationOperationKind.Backup)
+                .Select(operation => new
+                {
+                    name = Path.GetFileName(operation.Source),
+                    sha256 = operation.Sha256
+                })
+                .ToArray()
+        });
+        try
+        {
+            using (var stream = new FileStream(
+                incomingPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                bufferSize: 4096,
+                FileOptions.WriteThrough))
+            {
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(incomingPath, consentPath);
+            return consentPath;
+        }
+        finally
+        {
+            if (File.Exists(incomingPath))
+                File.Delete(incomingPath);
+        }
+    }
 
     public static AddonMigrationPlan Create(
         string addonDirectory,
