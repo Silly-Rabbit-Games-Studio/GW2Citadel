@@ -16,6 +16,7 @@ param(
     [string]$PublicKeyPath,
     [string]$CurrentVersion = '',
     [string]$InstallRoot,
+    [string]$UpdaterRoot,
     [string]$CompatibilityStatePath,
     [string]$PendingPlanPath,
     [int]$WaitForProcessId = 0,
@@ -36,6 +37,7 @@ $script:GW2CitadelUpdateInterval = [timespan]::FromMinutes(20)
 $script:ArcDpsVersionUrl = 'https://www.deltaconnected.com/arcdps/x64/d3d11.dll.version'
 $script:ArcDpsMd5Url = 'https://www.deltaconnected.com/arcdps/x64/d3d11.dll.md5sum'
 $script:ArcDpsDownloadUrl = 'https://www.deltaconnected.com/arcdps/x64/d3d11.dll'
+$script:GW2BuildUrl = 'https://api.guildwars2.com/v2/build'
 $script:Patcher2ManifestFeedUrl = 'https://github.com/gameforgecollective/GW2Citadel/releases/latest/download/GW2Citadel-patcher2-preview.json'
 $script:RequiredCompatibilityComponents = @(
     'arcDPS', 'bridge', 'healing', 'boon', 'extras',
@@ -1371,6 +1373,31 @@ function Get-GW2CitadelGameBuild {
     return (Get-Item -LiteralPath $gameExecutable).VersionInfo.FileVersion
 }
 
+function Get-GW2CitadelOfficialGameBuild {
+    param([scriptblock]$RequestAction)
+
+    if (-not $RequestAction) {
+        $RequestAction = {
+            param($uri)
+            Invoke-RestMethod -UseBasicParsing -Method Get -Uri $uri -TimeoutSec 15
+        }
+    }
+    try {
+        $response = & $RequestAction $script:GW2BuildUrl
+        if ($null -eq $response -or @($response.PSObject.Properties.Name) -cnotcontains 'id') { return $null }
+        $value = $response.id
+        if ($value -is [bool] -or $value -isnot [ValueType]) { return $null }
+        $numericBuild = [long]0
+        if (-not [long]::TryParse(
+            [string]$value,
+            [Globalization.NumberStyles]::None,
+            [Globalization.CultureInfo]::InvariantCulture,
+            [ref]$numericBuild) -or $numericBuild -le 0) { return $null }
+        return $numericBuild.ToString([Globalization.CultureInfo]::InvariantCulture)
+    }
+    catch { return $null }
+}
+
 function Get-GW2CitadelGameBuildStatus {
     param(
         [AllowNull()][string]$PreviousBuild,
@@ -2456,6 +2483,7 @@ function Invoke-GW2CitadelProductionUpdateCheck {
         [Parameter(Mandatory = $true)][string]$PublicKeyPath,
         [string]$UpdaterRoot = (Get-GW2CitadelUpdaterRoot),
         [string]$GameBuild = '',
+        [string]$OfficialGameBuild = '',
         [string]$GamePath,
         [string]$InstallRoot = $script:GW2CitadelScriptRoot,
         [string]$DataRoot = (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'GW2Citadel'),
@@ -2475,8 +2503,9 @@ function Invoke-GW2CitadelProductionUpdateCheck {
     try {
         $compatibilityNeedsEvidence = $false
         if (-not [string]::IsNullOrWhiteSpace($CompatibilityStatePath)) {
-            Initialize-GW2CitadelPatcher2CheckState -Path $CompatibilityStatePath -GameBuild $GameBuild
-            $compatibilityNeedsEvidence = -not (Test-GW2CitadelPatcher2StateAuthorizesBuild -Path $CompatibilityStatePath -GameBuild $GameBuild)
+            Initialize-GW2CitadelPatcher2CheckState -Path $CompatibilityStatePath -GameBuild $OfficialGameBuild
+            $compatibilityNeedsEvidence = [string]::IsNullOrWhiteSpace($OfficialGameBuild) -or
+                -not (Test-GW2CitadelPatcher2StateAuthorizesBuild -Path $CompatibilityStatePath -GameBuild $OfficialGameBuild)
         }
         if ($ManifestPath -and $SignaturePath) {
             $manifest = Get-GW2CitadelVerifiedManifest -ManifestPath $ManifestPath -SignaturePath $SignaturePath -PublicKeyPath $PublicKeyPath
@@ -2494,10 +2523,10 @@ function Invoke-GW2CitadelProductionUpdateCheck {
                 else {
                     $patcher2Manifest = Get-GW2CitadelVerifiedRemotePatcher2Manifest -PublicKeyPath $PublicKeyPath -WorkRoot $UpdaterRoot -DownloadAction $Patcher2ManifestDownloadAction
                 }
-                if (-not [string]::IsNullOrWhiteSpace($GameBuild) -and
+                if (-not [string]::IsNullOrWhiteSpace($OfficialGameBuild) -and
                     -not [string]::IsNullOrWhiteSpace($GamePath) -and
                     -not [string]::IsNullOrWhiteSpace($InstallRoot)) {
-                    Invoke-GW2CitadelPatcher2CompatibilityPromotion -Manifest $patcher2Manifest -GameBuild $GameBuild -GamePath $GamePath -InstallRoot $InstallRoot -CompatibilityStatePath $CompatibilityStatePath | Out-Null
+                    Invoke-GW2CitadelPatcher2CompatibilityPromotion -Manifest $patcher2Manifest -GameBuild $OfficialGameBuild -GamePath $GamePath -InstallRoot $InstallRoot -CompatibilityStatePath $CompatibilityStatePath | Out-Null
                 }
             }
             catch {
@@ -2869,12 +2898,15 @@ if (-not $LibraryMode) {
     }
     elseif ($RunProductionUpdateCheck) {
         $resolvedGamePath = Find-Gw2Path $GamePath
-        $gameBuild = if ($resolvedGamePath) { Get-GW2CitadelGameBuild -GamePath $resolvedGamePath } else { '' }
+        $hasLocalGame = $resolvedGamePath -and (Test-Path -LiteralPath (Join-Path $resolvedGamePath 'Gw2-64.exe') -PathType Leaf)
+        $gameBuild = if ($hasLocalGame) { Get-GW2CitadelGameBuild -GamePath $resolvedGamePath } else { '' }
+        $officialGameBuild = if ($hasLocalGame) { Get-GW2CitadelOfficialGameBuild } else { '' }
         $arguments = @{
             CurrentVersion = $CurrentVersion
             PublicKeyPath = $PublicKeyPath
-            UpdaterRoot = (Get-GW2CitadelUpdaterRoot)
+            UpdaterRoot = if ([string]::IsNullOrWhiteSpace($UpdaterRoot)) { Get-GW2CitadelUpdaterRoot } else { [IO.Path]::GetFullPath($UpdaterRoot) }
             GameBuild = [string]$gameBuild
+            OfficialGameBuild = [string]$officialGameBuild
             GamePath = $resolvedGamePath
             InstallRoot = $InstallRoot
             CompatibilityStatePath = $CompatibilityStatePath
@@ -2900,12 +2932,15 @@ if (-not $LibraryMode) {
         Start-GW2CitadelUpdateScheduler -MaximumChecks $MaximumUpdateChecks -CheckAction {
             try {
                 $resolvedGamePath = Find-Gw2Path $GamePath
-                $gameBuild = if ($resolvedGamePath) { Get-GW2CitadelGameBuild -GamePath $resolvedGamePath } else { '' }
+                $hasLocalGame = $resolvedGamePath -and (Test-Path -LiteralPath (Join-Path $resolvedGamePath 'Gw2-64.exe') -PathType Leaf)
+                $gameBuild = if ($hasLocalGame) { Get-GW2CitadelGameBuild -GamePath $resolvedGamePath } else { '' }
+                $officialGameBuild = if ($hasLocalGame) { Get-GW2CitadelOfficialGameBuild } else { '' }
                 $arguments = @{
                     CurrentVersion = $CurrentVersion
                     PublicKeyPath = $PublicKeyPath
-                    UpdaterRoot = (Get-GW2CitadelUpdaterRoot)
+                    UpdaterRoot = if ([string]::IsNullOrWhiteSpace($UpdaterRoot)) { Get-GW2CitadelUpdaterRoot } else { [IO.Path]::GetFullPath($UpdaterRoot) }
                     GameBuild = [string]$gameBuild
+                    OfficialGameBuild = [string]$officialGameBuild
                     GamePath = $resolvedGamePath
                     InstallRoot = $InstallRoot
                     CompatibilityStatePath = $CompatibilityStatePath
