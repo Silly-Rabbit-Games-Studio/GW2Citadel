@@ -1,6 +1,6 @@
 # Third-party notices
 
-The Patcher 2 preview ZIP contains no borrowed provider binary. In particular, it does not redistribute official arcDPS, `arcdps_bridge`, ArcDPS Healing Stats, GW2 ArcDPS Boon Table, or arcdps_unofficial_extras. Official arcDPS is independently obtained from deltaConnected and remains subject to its publisher's terms.
+The Patcher 2 preview ZIP contains no borrowed provider binary. In particular, it does not redistribute official arcDPS, `arcdps_bridge`, ArcDPS Healing Stats, GW2 ArcDPS Boon Table, or arcdps_unofficial_extras. Official arcDPS is independently obtained from deltaConnected and remains subject to its publisher's terms. ArcDPS Healing Stats may remain separately installed as an optional legacy provider; GW2Citadel neither bundles nor disables it and does not claim its healing data as owned-extension reception.
 
 The source repository retains a legacy optional exit-crash fixer and auditable patch derived from `arcdps_bridge` v1.0.4 by Robin Gustafsson. That legacy binary is not part of the Patcher 2 preview ZIP. It is distributed under the MIT License. Source: https://github.com/knobin/arcdps_bridge/tree/v1.0.4. Modification: retain the stopped server object until DLL unload to prevent a late-callback use-after-free during Guild Wars 2 shutdown.
 

@@ -107,6 +107,12 @@ Describe 'Patcher 2 preview package' {
         $manifest.compatibilityData | Should Match 'synthetic'
         @($manifest.ownedAssets.name) | Should Be @('GW2Citadel.exe', 'arcdps_gw2citadel.dll')
         @($manifest.ownedAssets | Where-Object name -ceq 'd3d11.dll').Count | Should Be 0
+        @($manifest.optionalLegacyProviders).Count | Should Be 1
+        $manifest.optionalLegacyProviders[0].name | Should Be 'arcdps_healing_stats.dll'
+        $manifest.optionalLegacyProviders[0].required | Should Be $false
+        $manifest.optionalLegacyProviders[0].ownedByGW2Citadel | Should Be $false
+        $manifest.optionalLegacyProviders[0].migrationAction | Should Be 'preserve'
+        $manifest.optionalLegacyProviders[0].liveReception | Should Be 'not provided by owned extension'
 
         foreach ($asset in $manifest.ownedAssets) {
             $packagedPath = Join-Path $script:extractedRoot ([string]$asset.name)

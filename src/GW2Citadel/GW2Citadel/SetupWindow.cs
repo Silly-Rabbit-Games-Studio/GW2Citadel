@@ -24,6 +24,7 @@ public sealed class SetupWindow : Window
 
 	private static readonly Addon[] OptionalAddons =
 	{
+		new Addon("ArcDPS Healing Stats (legacy healing source)", "arcdps_healing_stats.dll", "https://github.com/Krappa322/arcdps_healing_stats/releases/latest", Optional: true),
 		new Addon("GW2-SCT scrolling combat text", "addons\\gw2-sct.dll", "https://github.com/jake-greygoose/GW2-SCT/releases", Optional: true)
 	};
 
@@ -96,7 +97,7 @@ public sealed class SetupWindow : Window
 		});
 		stackPanel.Children.Add(new TextBlock
 		{
-			Text = "GW2Citadel requires only the independently owned official arcDPS loader and the original GW2Citadel extension. Existing legacy providers can be moved safely after a preview and signed-package validation.",
+			Text = "GW2Citadel requires only the independently owned official arcDPS loader and the original GW2Citadel extension. ArcDPS Healing Stats may remain installed as an optional legacy healing source; the owned extension does not replace its healing data. Other superseded providers can be moved safely after a preview and signed-package validation.",
 			Foreground = new SolidColorBrush(Color.FromRgb(190, 200, 212)),
 			TextWrapping = TextWrapping.Wrap,
 			Margin = new Thickness(0.0, 8.0, 0.0, 10.0)
@@ -168,7 +169,7 @@ public sealed class SetupWindow : Window
 
 	private void RefreshOfficialArcDpsAction()
 	{
-		UpdateNotification? notice = _updateNotifications?.Current;
+		UpdateNotification? notice = _updateNotifications?.CurrentPlanAction ?? _updateNotifications?.Current;
 		_arcDpsUpdateButton.Visibility = notice?.RequiresConfirmation == true
 			? Visibility.Visible
 			: Visibility.Collapsed;

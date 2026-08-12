@@ -29,7 +29,7 @@ public sealed class AddonMigrationPlanTests : IDisposable
         MigrationOperation[] backups = plan.Operations
             .Where(operation => operation.Kind == MigrationOperationKind.Backup)
             .ToArray();
-        Assert.Equal(4, backups.Length);
+        Assert.Equal(3, backups.Length);
         Assert.All(backups, operation =>
             Assert.Contains(Path.GetFileName(operation.Source), AddonMigrationPlan.SupersededProviders));
         Assert.DoesNotContain(plan.Operations, operation =>
@@ -38,6 +38,27 @@ public sealed class AddonMigrationPlanTests : IDisposable
             Path.GetFileName(operation.Source).EndsWith(".old", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(plan.Operations, operation =>
             Path.GetFileName(operation.Source).StartsWith("my_", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void LegacyHealingProviderRemainsActiveAndOutsideMigrationConsent()
+    {
+        Directory.CreateDirectory(_root);
+        foreach (string name in new[]
+        {
+            "arcdps_bridge.dll",
+            "arcdps_healing_stats.dll",
+            "d3d9_arcdps_table.dll",
+            "arcdps_unofficial_extras.dll"
+        })
+            File.WriteAllText(Path.Combine(_root, name), "legacy:" + name);
+
+        AddonMigrationPlan plan = AddonMigrationPlan.Create(_root, Path.Combine(_root, "local-data"));
+
+        Assert.DoesNotContain("arcdps_healing_stats.dll", AddonMigrationPlan.SupersededProviders);
+        Assert.DoesNotContain(plan.Operations, operation =>
+            Path.GetFileName(operation.Source).Equals("arcdps_healing_stats.dll", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("optional legacy healing", plan.BuildConsentSummary(), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

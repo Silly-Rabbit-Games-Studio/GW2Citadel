@@ -174,6 +174,14 @@ std::int64_t EventAmount(const std::vector<std::uint8_t>& frame) {
     return static_cast<std::int64_t>(value);
 }
 
+std::uint64_t FrameSequence(const std::vector<std::uint8_t>& frame) {
+    if (frame.size() < 14) return UINT64_MAX;
+    std::uint64_t value = 0;
+    for (unsigned offset = 0; offset < 64; offset += 8)
+        value |= static_cast<std::uint64_t>(frame[6 + offset / 8]) << offset;
+    return value;
+}
+
 bool DaclContainsOnlyCurrentUserAndSystem(const std::wstring& path, SE_OBJECT_TYPE type) {
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -363,9 +371,10 @@ bool DisconnectedSessionEventsAreNotReplayedAfterReconnect() {
     if (!ReadNonce(nonce_path, nonce)) { server.Stop(); return false; }
 
     HANDLE first = Connect(stem);
-    if (first == INVALID_HANDLE_VALUE ||
-        !WriteMessage(first, Frame(2, CombatPipeMessageKind::Hello, nonce)) ||
-        ReadMessage(first).empty() || !WaitForConnectionState(server, true)) {
+    const bool first_connected = first != INVALID_HANDLE_VALUE &&
+        WriteMessage(first, Frame(2, CombatPipeMessageKind::Hello, nonce));
+    const auto first_hello = first_connected ? ReadMessage(first) : std::vector<std::uint8_t>{};
+    if (!first_connected || FrameSequence(first_hello) != 0 || !WaitForConnectionState(server, true)) {
         if (first != INVALID_HANDLE_VALUE) CloseHandle(first);
         server.Stop();
         return false;
@@ -379,9 +388,10 @@ bool DisconnectedSessionEventsAreNotReplayedAfterReconnect() {
     const bool disconnected_rejected = !server.Enqueue(stale);
 
     HANDLE second = Connect(stem);
-    if (second == INVALID_HANDLE_VALUE ||
-        !WriteMessage(second, Frame(2, CombatPipeMessageKind::Hello, nonce)) ||
-        ReadMessage(second).empty() || !WaitForConnectionState(server, true)) {
+    const bool second_connected = second != INVALID_HANDLE_VALUE &&
+        WriteMessage(second, Frame(2, CombatPipeMessageKind::Hello, nonce));
+    const auto second_hello = second_connected ? ReadMessage(second) : std::vector<std::uint8_t>{};
+    if (!second_connected || FrameSequence(second_hello) != 0 || !WaitForConnectionState(server, true)) {
         if (second != INVALID_HANDLE_VALUE) CloseHandle(second);
         server.Stop();
         return false;
@@ -394,6 +404,39 @@ bool DisconnectedSessionEventsAreNotReplayedAfterReconnect() {
     CloseHandle(second);
     server.Stop();
     return disconnected_rejected && only_current_session;
+}
+
+bool PerAgentExitDoesNotResetButSquadEndDoes() {
+    const std::wstring stem = UniqueStem() + L".reset";
+    const std::wstring nonce_path =
+        (std::filesystem::temp_directory_path() / (stem + L".nonce")).wstring();
+    CitadelPipeServer server(stem, nonce_path, "test-4.0");
+    if (!server.Start()) return false;
+    std::vector<std::uint8_t> nonce;
+    if (!ReadNonce(nonce_path, nonce)) { server.Stop(); return false; }
+    HANDLE client = Connect(stem);
+    if (client == INVALID_HANDLE_VALUE ||
+        !WriteMessage(client, Frame(2, CombatPipeMessageKind::Hello, nonce)) ||
+        ReadMessage(client).empty() || !WaitForConnectionState(server, true)) {
+        if (client != INVALID_HANDLE_VALUE) CloseHandle(client);
+        server.Stop();
+        return false;
+    }
+
+    CitadelEvent exit{};
+    exit.kind = ConvertedEventKind::Context;
+    exit.context = ContextKind::ExitCombat;
+    CitadelEvent squad_end = exit;
+    squad_end.context = ContextKind::SquadCombatEnd;
+    const bool enqueued = EnqueueWithin(server, exit) && EnqueueWithin(server, squad_end);
+    const auto exit_frame = enqueued ? ReadMessage(client) : std::vector<std::uint8_t>{};
+    const auto reset_frame = enqueued ? ReadMessage(client) : std::vector<std::uint8_t>{};
+    const bool kinds = exit_frame.size() >= 6 && reset_frame.size() >= 6 &&
+        exit_frame[5] == static_cast<std::uint8_t>(CombatPipeMessageKind::CombatEvent) &&
+        reset_frame[5] == static_cast<std::uint8_t>(CombatPipeMessageKind::Reset);
+    CloseHandle(client);
+    server.Stop();
+    return enqueued && kinds;
 }
 
 bool StopCancelsAWaitingServerWithinBound() {
@@ -501,6 +544,8 @@ void CitadelPipeTestPause(PipeServerTestPausePoint point) noexcept {
 int main() {
     if (!DisconnectedSessionEventsAreNotReplayedAfterReconnect())
         return Fail("Disconnected-session events must not replay after reconnect.");
+    if (!PerAgentExitDoesNotResetButSquadEndDoes())
+        return Fail("Per-agent ExitCombat must not reset the encounter; SquadCombatEnd must.");
     if (!StopWaitsForPendingConnectCancellationCompletion())
         return Fail("Stop must await terminal ConnectNamedPipe cancellation before event teardown.");
     if (!SecureNonceAndPipeRejectInvalidClientsAndServeEvents())

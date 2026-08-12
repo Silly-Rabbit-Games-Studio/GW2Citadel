@@ -15,8 +15,8 @@ void CombatCallback(
     ag* source,
     ag* target,
     const char* skill_name,
-    std::uint64_t,
-    std::uint64_t) noexcept {
+    std::uint64_t callback_id,
+    std::uint64_t callback_revision) noexcept {
 #if defined(GW2CITADEL_EXTENSION_TESTING)
     CitadelTestPause(ExtensionTestPausePoint::BeforeCallbackEntry);
 #endif
@@ -27,11 +27,12 @@ void CombatCallback(
     if (!callback) return;
 
     if (event != nullptr) {
-        (void)g_sink.AcceptCombat(*event, source, target, skill_name);
+        (void)g_sink.AcceptCombat(
+            *event, source, target, skill_name, callback_id, callback_revision);
         return;
     }
 
-    (void)g_sink.AcceptAgent(source, target);
+    (void)g_sink.AcceptAgent(source, target, callback_id, callback_revision);
 }
 
 arcdps_exports* InitializeExtension() noexcept {
@@ -75,6 +76,7 @@ bool CitadelEventSink::Start() noexcept {
 
     pending_.store(0, std::memory_order_release);
     dropped_.store(0, std::memory_order_release);
+    ResetOrdering();
     if (pipe_server_ != nullptr && !pipe_server_->Start()) {
         running_.store(false, std::memory_order_release);
         return false;
@@ -100,6 +102,7 @@ void CitadelEventSink::Stop() noexcept {
     }
     pending_.store(0, std::memory_order_release);
     producer_lock_.clear(std::memory_order_release);
+    ResetOrdering();
     if (pipe_server_ != nullptr) pipe_server_->Stop();
 }
 
@@ -138,7 +141,9 @@ bool CitadelEventSink::AcceptCombat(
     const cbtevent& event,
     const ag* source,
     const ag* target,
-    const char* skill_name) noexcept {
+    const char* skill_name,
+    std::uint64_t callback_id,
+    std::uint64_t callback_revision) noexcept {
     if (!running_.load(std::memory_order_acquire)) {
         return false;
     }
@@ -146,17 +151,22 @@ bool CitadelEventSink::AcceptCombat(
 #if defined(GW2CITADEL_EXTENSION_TESTING)
     CitadelTestPause(ExtensionTestPausePoint::BeforeTryPush);
 #endif
-    const auto converted = Convert(event, source, target, skill_name);
-    return converted.has_value() && TryPush(*converted);
+    auto converted = Convert(
+        event, source, target, skill_name, callback_id, callback_revision);
+    return AcceptOrdered(std::move(converted), callback_id);
 }
 
-bool CitadelEventSink::AcceptAgent(const ag* source, const ag* target) noexcept {
+bool CitadelEventSink::AcceptAgent(
+    const ag* source,
+    const ag* target,
+    std::uint64_t callback_id,
+    std::uint64_t callback_revision) noexcept {
     if (!running_.load(std::memory_order_acquire)) {
         return false;
     }
 
-    const auto converted = ConvertAgent(source, target);
-    return converted.has_value() && TryPush(*converted);
+    auto converted = ConvertAgent(source, target, callback_id, callback_revision);
+    return AcceptOrdered(std::move(converted), callback_id);
 }
 
 std::size_t CitadelEventSink::PendingCount() const noexcept {
@@ -174,10 +184,120 @@ std::uint32_t CitadelEventSink::CallbacksInFlightForTest() const noexcept {
         callback_state_.load(std::memory_order_acquire) & kCallbackCountMask);
 }
 
+bool CitadelEventSink::PopPendingForTest(CitadelEvent& event) noexcept {
+    if (producer_lock_.test_and_set(std::memory_order_acquire)) return false;
+    const std::size_t count = pending_.load(std::memory_order_acquire);
+    if (count == 0) {
+        producer_lock_.clear(std::memory_order_release);
+        return false;
+    }
+    event = queue_[0];
+    for (std::size_t index = 1; index < count; ++index) {
+        queue_[index - 1] = queue_[index];
+    }
+    pending_.store(count - 1, std::memory_order_release);
+    producer_lock_.clear(std::memory_order_release);
+    return true;
+}
+
 std::uint32_t CitadelTestCallbacksInFlight() noexcept {
     return g_sink.CallbacksInFlightForTest();
 }
 #endif
+
+bool CitadelEventSink::AcceptOrdered(
+    std::optional<CitadelEvent> event,
+    std::uint64_t callback_id) noexcept {
+    if (callback_id == 0) {
+        return event.has_value() && TryPush(*event);
+    }
+
+    const bool contains_event = event.has_value();
+    std::unique_lock lock(ordering_mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        RaiseDropThrough(callback_id);
+        return false;
+    }
+#if defined(GW2CITADEL_EXTENSION_TESTING)
+    CitadelTestPause(ExtensionTestPausePoint::OrderingLockHeld);
+#endif
+
+    ApplyDroppedAndFlushLocked();
+    if (callback_id < next_callback_id_) {
+        dropped_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    for (const OrderedCallback& pending : ordered_callbacks_) {
+        if (pending.occupied && pending.id == callback_id) {
+            dropped_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+    }
+    if (ordered_count_ == ordered_callbacks_.size()) {
+        RaiseDropThrough(callback_id);
+        ApplyDroppedAndFlushLocked();
+        return false;
+    }
+    for (OrderedCallback& pending : ordered_callbacks_) {
+        if (pending.occupied) continue;
+        pending.id = callback_id;
+        pending.event = std::move(event);
+        pending.occupied = true;
+        ++ordered_count_;
+        break;
+    }
+    ApplyDroppedAndFlushLocked();
+    return contains_event;
+}
+
+void CitadelEventSink::ApplyDroppedAndFlushLocked() noexcept {
+    for (;;) {
+        const std::uint64_t drop_through = drop_through_.exchange(0, std::memory_order_acq_rel);
+        if (drop_through >= next_callback_id_) {
+            for (OrderedCallback& pending : ordered_callbacks_) {
+                if (!pending.occupied || pending.id > drop_through) continue;
+                pending = OrderedCallback{};
+                --ordered_count_;
+            }
+            next_callback_id_ = drop_through + 1;
+        }
+
+        for (;;) {
+            OrderedCallback* next = nullptr;
+            for (OrderedCallback& pending : ordered_callbacks_) {
+                if (pending.occupied && pending.id == next_callback_id_) {
+                    next = &pending;
+                    break;
+                }
+            }
+            if (next == nullptr) break;
+            std::optional<CitadelEvent> ready = std::move(next->event);
+            *next = OrderedCallback{};
+            --ordered_count_;
+            ++next_callback_id_;
+            if (ready.has_value()) (void)TryPush(*ready);
+        }
+
+        if (drop_through_.load(std::memory_order_acquire) == 0) break;
+    }
+}
+
+void CitadelEventSink::RaiseDropThrough(std::uint64_t callback_id) noexcept {
+    std::uint64_t observed = drop_through_.load(std::memory_order_relaxed);
+    while (observed < callback_id &&
+        !drop_through_.compare_exchange_weak(
+            observed, callback_id, std::memory_order_release, std::memory_order_relaxed)) {
+    }
+    dropped_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void CitadelEventSink::ResetOrdering() noexcept {
+    std::lock_guard lock(ordering_mutex_);
+    for (OrderedCallback& pending : ordered_callbacks_) pending = OrderedCallback{};
+    ordered_count_ = 0;
+    next_callback_id_ = 2;
+    drop_through_.store(0, std::memory_order_release);
+}
 
 bool CitadelEventSink::TryPush(const CitadelEvent& event) noexcept {
     if (pipe_server_ != nullptr) {

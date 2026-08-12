@@ -39,6 +39,24 @@ public sealed class UpdateNotificationTests : IDisposable
     }
 
     [Fact]
+    public void CompatibilityWarningDoesNotHideIndependentVerifiedArcDpsAction()
+    {
+        Directory.CreateDirectory(_root);
+        File.WriteAllText(
+            Path.Combine(_root, "pending-update.json"),
+            "{\"providerEntries\":[{\"name\":\"arcDPS\"}],\"arcObservation\":{\"version\":\"20260812\"}}");
+        var monitor = new UpdateNotificationMonitor(
+            _root,
+            () => CompatibilityDecision.ForUnknownBuild(170002));
+
+        Assert.Equal(UpdateNotificationKind.CompatibilityPending, monitor.Current.Kind);
+        UpdateNotification action = Assert.IsType<UpdateNotification>(monitor.CurrentPlanAction);
+        Assert.Equal(UpdateNotificationKind.Verified, action.Kind);
+        Assert.True(action.RequiresConfirmation);
+        Assert.Equal(UpdateNotification.OfficialArcDpsActionLabel, action.ActionLabel);
+    }
+
+    [Fact]
     public void OfficialArcDpsAuthorizationLivesOnlyInTheConfirmingProcessAndExactPlan()
     {
         Directory.CreateDirectory(_root);

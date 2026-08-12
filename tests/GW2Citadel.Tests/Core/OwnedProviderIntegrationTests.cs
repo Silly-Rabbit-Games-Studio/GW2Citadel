@@ -66,13 +66,18 @@ public sealed class OwnedProviderIntegrationTests
             client, provider, TimeSpan.FromSeconds(30),
             () => CompatibleDecision(), ownsClient: false);
         var populated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var perAgentExitPreserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reset = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int perAgentExitSent = 0;
         var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var statuses = new ConcurrentQueue<OwnedProviderStatus>();
         provider.SnapshotChanged += snapshot =>
         {
             if (snapshot.Combat.Count == 1 && snapshot.Boons.Count == 1)
                 populated.TrySetResult();
+            if (Volatile.Read(ref perAgentExitSent) != 0 &&
+                snapshot.Combat.Count == 1 && snapshot.Boons.Count == 1)
+                perAgentExitPreserved.TrySetResult();
             if (snapshot.Combat.Count == 0 && snapshot.Boons.Count == 0 && snapshot.RealTime.Count == 0)
                 reset.TrySetResult();
         };
@@ -85,15 +90,19 @@ public sealed class OwnedProviderIntegrationTests
         Task server = RunServerAsync(pipeName, async pipe =>
         {
             await ReadMessageAsync(pipe);
-            await WriteEnvelopeAsync(pipe, CombatMessageKind.Hello, "integration-1.0"u8.ToArray());
+            await WriteEnvelopeAsync(pipe, CombatMessageKind.Hello, "integration-1.0"u8.ToArray(), 0);
             await WriteEnvelopeAsync(pipe, CombatMessageKind.CombatEvent,
-                EventPayload(convertedKind: 1, amount: 100, skillName: "Strike"));
+                EventPayload(convertedKind: 1, amount: 100, skillName: "Strike"), 1);
             await WriteEnvelopeAsync(pipe, CombatMessageKind.CombatEvent,
-                EventPayload(convertedKind: 2, duration: 1_000, skillName: "Quickness"));
+                EventPayload(convertedKind: 2, duration: 1_000, skillName: "Quickness"), 2);
             await populated.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Volatile.Write(ref perAgentExitSent, 1);
+            await WriteEnvelopeAsync(pipe, CombatMessageKind.CombatEvent,
+                EventPayload(convertedKind: 3, contextKind: 2, stateChange: 2), 3);
+            await perAgentExitPreserved.Task.WaitAsync(TimeSpan.FromSeconds(2));
             await WriteEnvelopeAsync(pipe, CombatMessageKind.Reset,
-                EventPayload(convertedKind: 0, skillName: ""));
-            await WriteEnvelopeAsync(pipe, CombatMessageKind.Closing, Array.Empty<byte>());
+                EventPayload(convertedKind: 3, contextKind: 3, stateChange: 10), 4);
+            await WriteEnvelopeAsync(pipe, CombatMessageKind.Closing, Array.Empty<byte>(), 5);
         });
 
         try
@@ -184,7 +193,7 @@ public sealed class OwnedProviderIntegrationTests
         Task server = RunServerAsync(pipeName, async pipe =>
         {
             await ReadMessageAsync(pipe);
-            await WriteEnvelopeAsync(pipe, CombatMessageKind.Hello, "integration-1.0"u8.ToArray());
+            await WriteEnvelopeAsync(pipe, CombatMessageKind.Hello, "integration-1.0"u8.ToArray(), 0);
             try
             {
                 byte[] buffer = new byte[1];
@@ -296,8 +305,12 @@ public sealed class OwnedProviderIntegrationTests
         return result.ToArray();
     }
 
-    private static Task WriteEnvelopeAsync(PipeStream pipe, CombatMessageKind kind, byte[] payload) =>
-        WriteMessageAsync(pipe, CombatFrameCodec.Encode(new CombatEnvelope(2, 0, kind, payload)));
+    private static Task WriteEnvelopeAsync(
+        PipeStream pipe,
+        CombatMessageKind kind,
+        byte[] payload,
+        ulong sequence) =>
+        WriteMessageAsync(pipe, CombatFrameCodec.Encode(new CombatEnvelope(2, sequence, kind, payload)));
 
     private static async Task WriteMessageAsync(PipeStream pipe, byte[] bytes)
     {
@@ -309,21 +322,25 @@ public sealed class OwnedProviderIntegrationTests
         byte convertedKind,
         long amount = 0,
         long duration = 0,
-        string skillName = "")
+        string skillName = "",
+        byte contextKind = 0,
+        byte stateChange = 0)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
-        writer.Write((byte)1);
+        writer.Write((byte)2);
         writer.Write(convertedKind);
+        writer.Write(contextKind);
         writer.Write((byte)0);
-        writer.Write((byte)0);
-        writer.Write((byte)0);
+        writer.Write(stateChange);
         writer.Write((ulong)42);
         writer.Write((ulong)0);
         writer.Write((uint)1234);
         writer.Write(amount);
         writer.Write(duration);
         writer.Write((uint)0);
+        writer.Write((ulong)2);
+        writer.Write((ulong)1);
         WriteActor(writer, 11, "Semimira", profession: 4, team: 1, self: true);
         WriteActor(writer, 21, "Veteran Wolf");
         WriteString(writer, skillName);

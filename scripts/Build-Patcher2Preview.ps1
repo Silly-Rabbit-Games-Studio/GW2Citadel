@@ -257,6 +257,15 @@ function Write-SignedOwnedManifest {
             downloadUrl = 'https://www.deltaconnected.com/arcdps/x64/d3d11.dll'
             requiresUserConfirmation = $true
         }
+        optionalLegacyProviders = @(
+            [ordered]@{
+                name = 'arcdps_healing_stats.dll'
+                required = $false
+                ownedByGW2Citadel = $false
+                migrationAction = 'preserve'
+                liveReception = 'not provided by owned extension'
+            }
+        )
     }
     $manifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
 

@@ -31,7 +31,7 @@ public sealed class CitadelCombatClient : IAsyncDisposable
 {
     private const byte ProtocolVersion = 2;
     private const int NonceBytes = 32;
-    private const int PayloadHeaderBytes = 45;
+    private const int PayloadHeaderBytes = 61;
 
     private readonly CancellationTokenSource _lifetime = new();
     private readonly SemaphoreSlim _connectGate = new(1, 1);
@@ -166,12 +166,13 @@ public sealed class CitadelCombatClient : IAsyncDisposable
                 if (HasProtocolMismatch(helloFrame))
                     return Complete(CombatConnectionStatus.ProtocolMismatch, "Combat protocol mismatch");
                 if (!CombatFrameCodec.TryDecode(helloFrame, out CombatEnvelope hello, out string helloReason) ||
-                    hello.Kind != CombatMessageKind.Hello || hello.Payload.IsEmpty)
+                    hello.Kind != CombatMessageKind.Hello || hello.Payload.IsEmpty || hello.Sequence != 0)
                 {
                     return Complete(CombatConnectionStatus.Rejected, $"Combat extension rejected the handshake: {helloReason}");
                 }
 
                 extensionVersion = Encoding.UTF8.GetString(hello.Payload.Span);
+                ulong lastSequence = hello.Sequence;
                 connected = true;
                 PublishConnection(true, $"GW2Citadel combat extension {extensionVersion} connected");
 
@@ -198,6 +199,12 @@ public sealed class CitadelCombatClient : IAsyncDisposable
                         return Complete(CombatConnectionStatus.ProtocolMismatch, "Combat protocol mismatch", extensionVersion);
                     if (!CombatFrameCodec.TryDecode(frame, out CombatEnvelope envelope, out string reason))
                         return Complete(CombatConnectionStatus.Rejected, reason, extensionVersion);
+                    if (envelope.Sequence <= lastSequence)
+                        return Complete(
+                            CombatConnectionStatus.Rejected,
+                            "Combat frame sequence is not monotonic within this connection",
+                            extensionVersion);
+                    lastSequence = envelope.Sequence;
 
                     if (envelope.Kind == CombatMessageKind.Closing)
                         return Complete(CombatConnectionStatus.NormalClose, "GW2Citadel combat extension closed", extensionVersion);
@@ -206,7 +213,8 @@ public sealed class CitadelCombatClient : IAsyncDisposable
                     {
                         if (!TryDecodeEvent(envelope, out NormalizedCombatEvent? combatEvent, out string eventReason))
                             return Complete(CombatConnectionStatus.Rejected, eventReason, extensionVersion);
-                        PublishEvent(combatEvent);
+
+                        PublishEvent(combatEvent with { Sequence = (long)envelope.Sequence });
                     }
                 }
 
@@ -359,7 +367,7 @@ public sealed class CitadelCombatClient : IAsyncDisposable
         reason = "Malformed combat event payload";
         ReadOnlySpan<byte> payload = envelope.Payload.Span;
         int offset = 0;
-        if (payload.Length < PayloadHeaderBytes || ReadByte(payload, ref offset) != 1) return false;
+        if (payload.Length < PayloadHeaderBytes || ReadByte(payload, ref offset) != 2) return false;
 
         byte convertedKind = ReadByte(payload, ref offset);
         byte contextKind = ReadByte(payload, ref offset);
@@ -371,6 +379,9 @@ public sealed class CitadelCombatClient : IAsyncDisposable
         long amount = ReadInt64(payload, ref offset);
         long duration = ReadInt64(payload, ref offset);
         uint barrierDamage = ReadUInt32(payload, ref offset);
+        ulong callbackId = ReadUInt64(payload, ref offset);
+        ulong callbackRevision = ReadUInt64(payload, ref offset);
+        if (callbackRevision != 1) return false;
 
         if (!TryReadActor(payload, ref offset, out NormalizedActor? actor) ||
             !TryReadActor(payload, ref offset, out NormalizedActor? target) ||
@@ -402,6 +413,8 @@ public sealed class CitadelCombatClient : IAsyncDisposable
             duration,
             stateChange)
         {
+            CallbackId = callbackId,
+            CallbackRevision = callbackRevision,
             ContextKind = contextKind,
             AgentChangeKind = agentChangeKind,
             ContextSubgroup = contextSubgroup,

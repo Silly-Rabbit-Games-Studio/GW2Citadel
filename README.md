@@ -6,20 +6,22 @@ Official project: [gameforgecollective/GW2Citadel](https://github.com/gameforgec
 
 ## Current preview
 
-**0.2.0-preview.13** is an active-development Windows preview, not a final release. The two-provider design requires exactly:
+**0.2.0-preview.13** is an active-development Windows preview, not a final release. Its owned combat-data path requires exactly:
 
 1. **Official arcDPS** — `d3d11.dll`, obtained separately from deltaConnected.
 2. **GW2Citadel Extension** — `arcdps_gw2citadel.dll`, original GW2Citadel code included in the preview ZIP.
 
 The ZIP does not contain official arcDPS or borrowed bridge, healing, boon-table, or Extras binaries. Specifically, it excludes `d3d11.dll`, `arcdps_bridge.dll`, `arcdps_healing_stats.dll`, `d3d9_arcdps_table.dll`, and `arcdps_unofficial_extras.dll`.
 
+ArcDPS Healing Stats remains an optional, separately installed legacy provider. The migration preserves its DLL and configuration. It is not a required provider, is not bundled or managed by GW2Citadel, and is not a live healing source for the companion's owned extension path.
+
 The local Task 9 artifact is intentionally not published. Its signed compatibility manifest is an unpublished, synthetic fixture, and live Guild Wars 2 release gates remain incomplete. See `docs/testing/patcher2-owned-extension-checklist.md` before sharing or testing it. Do not describe it as a final release.
 
 ## What Preview 13 includes
 
-- One original x64 arcDPS extension for combat, healing, boon, NPC, pet, summon, siege, context, and connection events exposed by the documented arcDPS extension callbacks.
+- One original x64 arcDPS extension for combat damage, boon, NPC, pet, summon, siege, context, and connection events exposed by the documented arcDPS extension callbacks.
 - A bounded protocol-version-2 named-pipe link between the owned extension and companion.
-- One shared encounter state and reset path for combat, healing, boons, NPCs, siege, and a bounded Real Time feed.
+- One shared encounter state and squad-combat-end reset path for owned combat, boons, NPCs, siege, and a bounded Real Time feed. The companion's Healing view has no owned live source in this preview.
 - A World Restructuring-aware WvW map. The active WvW team selects the matchup; the legacy home world remains visible as community identity.
 - WvW rank, assigned color, score, and objective ownership.
 - An information panel below the map, keeping tiles and markers unobscured.
@@ -34,9 +36,10 @@ Only data delivered through the installed providers can appear in combat views. 
 3. Extract the complete ZIP into a normal writable folder; do not run it from inside the ZIP.
 4. Obtain official arcDPS from [deltaConnected](https://www.deltaconnected.com/arcdps/x64) and install `d3d11.dll` according to its official instructions. It is not a GW2Citadel asset.
 5. Place the included `arcdps_gw2citadel.dll` in the Guild Wars 2 add-on location selected by GW2Citadel's setup flow.
-6. Keep all companion files, the `trust` folder, and documentation together, then run `GW2Citadel.exe`.
+6. Optionally retain a separately installed ArcDPS Healing Stats provider for its own legacy/in-game healing display; the preview does not package or manage it.
+7. Keep all companion files, the `trust` folder, and documentation together, then run `GW2Citadel.exe`.
 
-If a legacy four-provider layout is detected, **Simplify installation** shows the exact files it will back up and disable. The migration does not touch official `d3d11.dll`, writes a recovery journal before changes, validates the owned extension, and rolls back on failure. Close Guild Wars 2, its launcher, and GW2Citadel before migration or update installation.
+If a legacy layout is detected, **Simplify installation** shows the exact superseded bridge, boon-table, and Extras files it will back up and disable. It preserves `arcdps_healing_stats.dll` and `arcdps_healing_stats.ini`. The migration does not touch official `d3d11.dll`, writes a recovery journal before changes, validates the owned extension, and rolls back on failure. Close Guild Wars 2, its launcher, and GW2Citadel before migration or update installation.
 
 ## Signed updates and compatibility
 
@@ -48,7 +51,7 @@ Owned updates are staged only after fixed-origin, signature, exact SHA-256, exac
 
 Official arcDPS remains separate from owned assets. The updater can observe deltaConnected's official version and MD5 metadata, but MD5 detects change only and never authorizes installation. A replacement requires a complete official download, SHA-256 verification, published compatibility evidence, the closed-process gate, and the visible **Install verified arcDPS update** confirmation. A changed or replayed approval is rejected.
 
-An unknown Guild Wars 2 build displays **GW2 update detected - combat temporarily paused; maps and API remain available.** Combat remains paused until a published signed compatibility set is verified; map, API, MumbleLink, settings, and saved-report features stay available.
+An unknown Guild Wars 2 build displays **GW2 update detected - combat temporarily paused; maps and API remain available.** It journals a request to disable the installed `arcdps_gw2citadel.dll`, then performs the exact-file move only after Guild Wars 2, its launcher, and GW2Citadel have closed. A later verified build journals and performs the matching re-enable under the same exclusion and recovery rules. This prevents an unsupported owned DLL from loading on the next launch while map, API, MumbleLink, settings, and saved-report features stay available.
 
 The updater checks at startup and on an anchored 20-minute cadence with one check in flight. Install/migration transactions use recoverable backups and a durable journal. A later failure restores the prior application/provider layout. ArenaNet-owned executables, `.dat` files, and package files are always read-only to GW2Citadel.
 
@@ -66,7 +69,7 @@ Screen capture, overlays, and add-ons may be affected by future ArenaNet policy 
 
 The compact statistics window opens automatically. Use **MORE** for:
 
-- Combat, DPS, healing, boons, NPCs, and WvW siege statistics
+- Combat, DPS, boons, NPCs, and WvW siege statistics from the owned provider path; the existing Healing view has no owned live source in this preview
 - A shared encounter timer and reset
 - A bounded Real Time diagnostics feed with independent clear control
 - Essential, Standard, and Detailed column levels
@@ -97,7 +100,8 @@ Guild Wars 2 and GW2Citadel may need the same Windows permission level for Mumbl
 - Confirm `arcdps_gw2citadel.dll` is installed and enabled.
 - Check for **Waiting for GW2Citadel extension**, **Compatibility pending**, or **Protocol mismatch**.
 - Enter combat after opening GW2Citadel.
-- Do not reinstall the superseded bridge/healing/boon/Extras set for the Patcher 2 preview.
+- Do not reinstall the superseded bridge, boon-table, or Extras providers for the Patcher 2 preview.
+- ArcDPS Healing Stats is optional and separate. Keeping it does not feed the companion's Healing view through `arcdps_gw2citadel.dll`.
 
 ### Read-only updater check
 

@@ -122,7 +122,7 @@ void AppendActor(std::vector<std::uint8_t>& output, const ActorEvidence& actor) 
 std::vector<std::uint8_t> SerializeEvent(const CitadelEvent& event) {
     std::vector<std::uint8_t> output;
     output.reserve(384);
-    output.push_back(1);
+    output.push_back(2);
     output.push_back(static_cast<std::uint8_t>(event.kind));
     output.push_back(static_cast<std::uint8_t>(event.context));
     output.push_back(static_cast<std::uint8_t>(event.agent_change));
@@ -133,6 +133,8 @@ std::vector<std::uint8_t> SerializeEvent(const CitadelEvent& event) {
     AppendUInt64(output, static_cast<std::uint64_t>(event.amount));
     AppendUInt64(output, static_cast<std::uint64_t>(event.duration_milliseconds));
     AppendUInt32(output, event.barrier_damage);
+    AppendUInt64(output, event.callback_id);
+    AppendUInt64(output, event.callback_revision);
     AppendActor(output, event.source);
     AppendActor(output, event.target);
     AppendString(output, event.skill_name);
@@ -350,6 +352,12 @@ struct CitadelPipeServer::Impl final {
         std::vector<std::uint8_t> input;
         if (ReadMessage(pipe, input) != ReadResult::Ok || !IsValidHello(input, nonce)) return;
 
+        {
+            std::lock_guard lock(write_mutex);
+            if (active_pipe.load(std::memory_order_acquire) != pipe) return;
+            sequence = 0;
+        }
+
         const std::vector<std::uint8_t> version(extension_version.begin(), extension_version.end());
         if (version.empty() || !WriteFrame(pipe, CombatPipeMessageKind::Hello, version)) return;
         connected.store(true, std::memory_order_release);
@@ -359,7 +367,7 @@ struct CitadelPipeServer::Impl final {
             if (Pop(event)) {
                 CombatPipeMessageKind kind = CombatPipeMessageKind::CombatEvent;
                 if (event.kind == ConvertedEventKind::Agent) kind = CombatPipeMessageKind::Agent;
-                else if (event.kind == ConvertedEventKind::Context && event.context == ContextKind::ExitCombat)
+                else if (event.kind == ConvertedEventKind::Context && event.context == ContextKind::SquadCombatEnd)
                     kind = CombatPipeMessageKind::Reset;
                 if (!WriteFrame(pipe, kind, SerializeEvent(event))) break;
                 continue;

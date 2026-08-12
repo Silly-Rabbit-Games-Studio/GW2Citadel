@@ -8,7 +8,7 @@ The preview ZIP contains GW2Citadel's companion and owned arcdps_gw2citadel.dll.
 
 Manifest trust
 --------------
-Before any owned-file URL, version, SHA-256, size, target, or compatible GW2 build is trusted, Patcher 2 validates a detached ECDSA P-256/SHA-256 signature with trust\patcher2-signing-public.cer and its pinned certificate hash. The private key is not distributed. The manifest permits exactly GW2Citadel.exe and arcdps_gw2citadel.dll as owned assets; d3d11.dll is explicitly separate and always requires user confirmation.
+Before any owned-file URL, version, SHA-256, size, target, or compatible GW2 build is trusted, Patcher 2 validates a detached ECDSA P-256/SHA-256 signature with trust\patcher2-signing-public.cer and its pinned certificate hash. The private key is not distributed. The manifest permits exactly GW2Citadel.exe and arcdps_gw2citadel.dll as owned assets; d3d11.dll is explicitly separate and always requires user confirmation. It also declares arcdps_healing_stats.dll as optional, legacy-owned, preserved by migration, and not a live source supplied by the owned extension.
 
 The manifest signature authenticates publisher metadata only. It is separate from Windows Authenticode. The application and ZIP are not Authenticode-signed, so reputation warnings remain possible.
 
@@ -26,11 +26,11 @@ No add-on or application file is replaced while Guild Wars 2, GW2Citadel, or a r
 
 Official arcDPS remains outside owned assets. Its official version/MD5 metadata may detect a change, but MD5 never authorizes installation. A complete download is SHA-256 hashed without execution. Replacement requires published compatibility evidence plus the visible Install verified arcDPS update confirmation bound to the exact pending plan and live app/helper process identities.
 
-Unknown GW2 builds pause combat while map, API, MumbleLink, settings, and saved-report features remain available. ArenaNet-owned Gw2-64.exe, Gw2.exe, .dat files, and package files are read-only to GW2Citadel; only the official launcher updates the game.
+Unknown GW2 builds pause combat and journal a safe disable of the installed arcdps_gw2citadel.dll. The helper moves that exact hashed DLL to its same-volume disabled path only after Guild Wars 2, relevant launcher/child processes, and GW2Citadel are closed and executable launch handles are locked. Verified compatibility uses the same journaled boundary to re-enable it. Interrupted moves are recovered from the durable journal. Map, API, MumbleLink, settings, and saved-report features remain available. ArenaNet-owned Gw2-64.exe, Gw2.exe, .dat files, and package files are read-only to GW2Citadel; only the official launcher updates the game.
 
 Migration and rollback
 ----------------------
-Simplify installation detects only the exact superseded provider filenames. It previews, backs up, validates, disables, and can restore them without moving or replacing d3d11.dll. A failure before commit restores the complete prior provider layout. No legacy provider is deleted by the migration.
+Simplify installation detects only the exact superseded bridge, boon-table, and Extras filenames. It previews, backs up, validates, disables, and can restore them without moving or replacing d3d11.dll. It leaves optional arcdps_healing_stats.dll and arcdps_healing_stats.ini unchanged. A failure before commit restores the complete prior provider layout. No legacy provider is deleted by the migration.
 
 Local capture and privacy
 -------------------------

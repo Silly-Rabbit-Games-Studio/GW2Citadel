@@ -364,6 +364,22 @@ public sealed class PowerShellUpdateStartupRecovery : IUpdateStartupRecovery
     {
         if (File.Exists(Path.Combine(updaterRoot, "backups", "active-transaction.json")))
             return true;
+        string extensionGate = Path.Combine(updaterRoot, "extension-gate", "extension-gate.json");
+        if (File.Exists(extensionGate))
+        {
+            try
+            {
+                using JsonDocument gate = JsonDocument.Parse(File.ReadAllBytes(extensionGate));
+                string? status = gate.RootElement.TryGetProperty("status", out JsonElement value) &&
+                    value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+                if (status is "Prepared" or "RecoveryFailed")
+                    return true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+            {
+                return true;
+            }
+        }
 
         string migrationsRoot = Path.Combine(updaterRoot, "migrations");
         if (!Directory.Exists(migrationsRoot))
@@ -519,7 +535,7 @@ public sealed class PowerShellUpdateCheckRunner : IUpdateCheckRunner
     }
 }
 
-public sealed class PowerShellPendingInstallerLauncher : ILiveOfficialArcDpsInstallerLauncher
+public sealed class PowerShellPendingInstallerLauncher : ILiveOfficialArcDpsInstallerLauncher, ICompatibilityGateLauncher
 {
     private readonly string _baseDirectory;
     private readonly int _processId;
@@ -535,6 +551,18 @@ public sealed class PowerShellPendingInstallerLauncher : ILiveOfficialArcDpsInst
     public void Launch()
     {
         LaunchCore(null);
+    }
+
+    public void LaunchCompatibilityGate()
+    {
+        string script = Path.Combine(_baseDirectory, "GW2Citadel-Self-Repair.ps1");
+        if (!File.Exists(script))
+            throw new FileNotFoundException("The update helper is missing.", script);
+        PowerShellUpdateCheckRunner.StartPowerShell(
+            script,
+            "-ApplyCompatibilityGate",
+            "-InstallRoot", _baseDirectory,
+            "-WaitForProcessId", _processId.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
     public void Launch(OfficialArcDpsConfirmation confirmation)

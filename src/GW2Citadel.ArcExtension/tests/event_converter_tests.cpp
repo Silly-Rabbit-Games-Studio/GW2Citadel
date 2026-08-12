@@ -92,6 +92,32 @@ bool MapsOnlySupportedStateChanges() {
         !Convert(unsupported, nullptr, nullptr, nullptr).has_value();
 }
 
+bool SquadCombatEndIsDistinctFromPerAgentExit() {
+    cbtevent exit = Combat(1001, 3, 0, 0);
+    exit.is_statechange = CBTS_EXITCOMBAT;
+    cbtevent squad_end{};
+    squad_end.time = 56'000;
+    squad_end.is_statechange = CBTS_SQCOMBATEND;
+
+    const auto exited = Convert(exit, nullptr, nullptr, nullptr, 20, 1);
+    const auto ended = Convert(squad_end, nullptr, nullptr, nullptr, 21, 1);
+
+    return exited.has_value() &&
+        exited->context == ContextKind::ExitCombat &&
+        ended.has_value() &&
+        ended->context == ContextKind::SquadCombatEnd;
+}
+
+bool PreservesCallbackOrderingEvidenceAndRejectsUnknownRevision() {
+    cbtevent event = Combat(1001, 2002, 1234, 500);
+    const auto converted = Convert(event, nullptr, nullptr, "Strike", 42, 1);
+
+    return converted.has_value() &&
+        converted->callback_id == 42 &&
+        converted->callback_revision == 1 &&
+        !Convert(event, nullptr, nullptr, "Strike", 43, 2).has_value();
+}
+
 bool AgentAdditionPreservesAccountAndSubgroupEvidence() {
     const ag source = Actor(1001, "Semimira", 1, 0, 7);
     const ag metadata = Actor(51, ":Account.1234", 4, 55, 3, true);
@@ -196,6 +222,10 @@ int main() {
         return Fail("A skill id or name alone must never classify an event as healing.");
     if (!MapsOnlySupportedStateChanges())
         return Fail("Only explicitly supported state changes may become context events.");
+    if (!SquadCombatEndIsDistinctFromPerAgentExit())
+        return Fail("Per-agent ExitCombat must remain context while SquadCombatEnd is the shared reset boundary.");
+    if (!PreservesCallbackOrderingEvidenceAndRejectsUnknownRevision())
+        return Fail("Callback id/revision must survive conversion and unknown revisions must fail closed.");
     if (!AgentAdditionPreservesAccountAndSubgroupEvidence())
         return Fail("Agent additions must preserve account and subgroup evidence from dst.");
     if (!AgentRemovalIsNotTreatedAsAddition())

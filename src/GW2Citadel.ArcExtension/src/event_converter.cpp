@@ -37,8 +37,12 @@ ConvertedEvent MakeBase(
     const cbtevent& event,
     const ag* source,
     const ag* target,
-    const char* skill_name) noexcept {
+    const char* skill_name,
+    std::uint64_t callback_id,
+    std::uint64_t callback_revision) noexcept {
     ConvertedEvent result{};
+    result.callback_id = callback_id;
+    result.callback_revision = callback_revision;
     result.source = MakeActor(
         event.src_agent,
         event.src_instid,
@@ -60,13 +64,15 @@ std::optional<ConvertedEvent> ConvertCombat(
     const cbtevent& event,
     const ag* source,
     const ag* target,
-    const char* skill_name) noexcept {
+    const char* skill_name,
+    std::uint64_t callback_id,
+    std::uint64_t callback_revision) noexcept {
     if (event.is_activation != 0) return std::nullopt;
 
     const std::int64_t raw_amount = event.buff != 0 ? event.buff_dmg : event.value;
     if (raw_amount <= 0) return std::nullopt;
 
-    ConvertedEvent result = MakeBase(event, source, target, skill_name);
+    ConvertedEvent result = MakeBase(event, source, target, skill_name, callback_id, callback_revision);
     result.barrier_damage = event.overstack_value;
     result.kind = ConvertedEventKind::Damage;
     result.amount = raw_amount;
@@ -77,9 +83,11 @@ std::optional<ConvertedEvent> ConvertBoon(
     const cbtevent& event,
     const ag* source,
     const ag* target,
-    const char* skill_name) noexcept {
+    const char* skill_name,
+    std::uint64_t callback_id,
+    std::uint64_t callback_revision) noexcept {
     if (event.value <= 0 || event.dst_agent == 0) return std::nullopt;
-    ConvertedEvent result = MakeBase(event, source, target, skill_name);
+    ConvertedEvent result = MakeBase(event, source, target, skill_name, callback_id, callback_revision);
     result.kind = ConvertedEventKind::Boon;
     result.duration_milliseconds = event.value;
     return result;
@@ -88,8 +96,12 @@ std::optional<ConvertedEvent> ConvertBoon(
 ConvertedEvent MakeContext(
     ContextKind context,
     const cbtevent& event,
-    const ag* source) noexcept {
+    const ag* source,
+    std::uint64_t callback_id,
+    std::uint64_t callback_revision) noexcept {
     ConvertedEvent result{};
+    result.callback_id = callback_id;
+    result.callback_revision = callback_revision;
     result.kind = ConvertedEventKind::Context;
     result.context = context;
     result.state_change = event.is_statechange;
@@ -111,25 +123,37 @@ std::optional<ConvertedEvent> Convert(
     const cbtevent& event,
     const ag* source,
     const ag* target,
-    const char* skill_name) noexcept {
+    const char* skill_name,
+    std::uint64_t callback_id,
+    std::uint64_t callback_revision) noexcept {
+    if (callback_revision != 1) return std::nullopt;
     switch (event.is_statechange) {
     case CBTS_COMBAT:
-        return ConvertCombat(event, source, target, skill_name);
+        return ConvertCombat(event, source, target, skill_name, callback_id, callback_revision);
     case CBTS_ENTERCOMBAT:
-        return MakeContext(ContextKind::EnterCombat, event, source);
+        return MakeContext(ContextKind::EnterCombat, event, source, callback_id, callback_revision);
     case CBTS_EXITCOMBAT:
-        return MakeContext(ContextKind::ExitCombat, event, source);
+        return MakeContext(ContextKind::ExitCombat, event, source, callback_id, callback_revision);
+    case CBTS_SQCOMBATEND:
+        return MakeContext(ContextKind::SquadCombatEnd, event, source, callback_id, callback_revision);
     case CBTS_BUFFAPPLY:
-        return ConvertBoon(event, source, target, skill_name);
+        return ConvertBoon(event, source, target, skill_name, callback_id, callback_revision);
     default:
         return std::nullopt;
     }
 }
 
-std::optional<ConvertedEvent> ConvertAgent(const ag* source, const ag* target) noexcept {
+std::optional<ConvertedEvent> ConvertAgent(
+    const ag* source,
+    const ag* target,
+    std::uint64_t callback_id,
+    std::uint64_t callback_revision) noexcept {
+    if (callback_revision != 1) return std::nullopt;
     if (source == nullptr || source->id == 0) return std::nullopt;
 
     ConvertedEvent result{};
+    result.callback_id = callback_id;
+    result.callback_revision = callback_revision;
     result.kind = ConvertedEventKind::Agent;
     result.agent_change = source->elite == 1
         ? AgentChangeKind::TargetChange

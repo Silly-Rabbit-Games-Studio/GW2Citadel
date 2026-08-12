@@ -210,6 +210,11 @@ public interface ILiveOfficialArcDpsInstallerLauncher : IPendingInstallerLaunche
     void Launch(OfficialArcDpsConfirmation confirmation);
 }
 
+public interface ICompatibilityGateLauncher
+{
+    void LaunchCompatibilityGate();
+}
+
 public sealed class ConfirmationGatedPendingInstallerLauncher : IPendingInstallerLauncher
 {
     private readonly IPendingInstallerLauncher _inner;
@@ -229,6 +234,8 @@ public sealed class ConfirmationGatedPendingInstallerLauncher : IPendingInstalle
             _inner.Launch();
         else if (_confirmation.IsAuthorized() && _inner is ILiveOfficialArcDpsInstallerLauncher liveLauncher)
             liveLauncher.Launch(_confirmation);
+        else if (_inner is ICompatibilityGateLauncher compatibilityGateLauncher)
+            compatibilityGateLauncher.LaunchCompatibilityGate();
     }
 }
 
@@ -273,6 +280,29 @@ public sealed class UpdateNotificationMonitor
     public OfficialArcDpsConfirmation OfficialArcDpsConfirmation => _officialArcDpsConfirmation;
 
     public bool HasUnacknowledgedResult => !string.IsNullOrWhiteSpace(_currentResultId);
+
+    public UpdateNotification? CurrentPlanAction
+    {
+        get
+        {
+            try
+            {
+                if (!File.Exists(_pendingPlanPath) ||
+                    !_officialArcDpsConfirmation.RequiresAuthorization ||
+                    _officialArcDpsConfirmation.IsAuthorized())
+                    return null;
+                ArcObservation? arc = ReadArcObservation();
+                return UpdateNotification.ForOfficialArcDps(
+                    ReadPendingArcVersion() ?? arc?.Version ?? string.Empty);
+            }
+            catch (Exception error) when (
+                error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+            {
+                return UpdateNotification.ForActionRequired(
+                    "The pending verified update action could not be read safely.");
+            }
+        }
+    }
 
     public UpdateNotification Current
     {

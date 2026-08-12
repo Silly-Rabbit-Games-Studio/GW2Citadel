@@ -29,7 +29,6 @@ public sealed class AddonMigrationPlan
     public static readonly string[] SupersededProviders =
     {
         "arcdps_bridge.dll",
-        "arcdps_healing_stats.dll",
         "d3d9_arcdps_table.dll",
         "arcdps_unofficial_extras.dll"
     };
@@ -60,7 +59,7 @@ public sealed class AddonMigrationPlan
         return "GW2Citadel will back up these exact files and hashes:" +
             Environment.NewLine + Environment.NewLine + exactFiles +
             Environment.NewLine + Environment.NewLine +
-            "It will verify and install the signed GW2Citadel extension first, validate x64 startup and protocol 2, then move only those approved providers out of the active folder. Any failure restores the prior layout. Official d3d11.dll is never migrated." +
+            "It will verify and install the signed GW2Citadel extension first, validate x64 startup and protocol 2, then move only those approved providers out of the active folder. Any failure restores the prior layout. Official d3d11.dll is never migrated. ArcDPS Healing Stats remains an optional legacy healing provider and is not changed." +
             Environment.NewLine + Environment.NewLine + "Continue?";
     }
 

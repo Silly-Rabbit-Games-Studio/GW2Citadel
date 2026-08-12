@@ -12,6 +12,7 @@
 inline constexpr std::uint8_t CBTS_COMBAT = 0;
 inline constexpr std::uint8_t CBTS_ENTERCOMBAT = 1;
 inline constexpr std::uint8_t CBTS_EXITCOMBAT = 2;
+inline constexpr std::uint8_t CBTS_SQCOMBATEND = 10;
 inline constexpr std::uint8_t CBTS_BUFFAPPLY = 69;
 
 enum class ConvertedEventKind : std::uint8_t {
@@ -25,6 +26,7 @@ enum class ContextKind : std::uint8_t {
     None,
     EnterCombat,
     ExitCombat,
+    SquadCombatEnd,
 };
 
 enum class AgentChangeKind : std::uint8_t {
@@ -49,6 +51,8 @@ struct ActorEvidence {
 };
 
 struct ConvertedEvent {
+    std::uint64_t callback_id{0};
+    std::uint64_t callback_revision{0};
     ConvertedEventKind kind{ConvertedEventKind::Context};
     ContextKind context{ContextKind::None};
     AgentChangeKind agent_change{AgentChangeKind::None};
@@ -68,6 +72,12 @@ std::optional<ConvertedEvent> Convert(
     const cbtevent& event,
     const ag* source,
     const ag* target,
-    const char* skill_name) noexcept;
+    const char* skill_name,
+    std::uint64_t callback_id = 0,
+    std::uint64_t callback_revision = 1) noexcept;
 
-std::optional<ConvertedEvent> ConvertAgent(const ag* source, const ag* target) noexcept;
+std::optional<ConvertedEvent> ConvertAgent(
+    const ag* source,
+    const ag* target,
+    std::uint64_t callback_id = 0,
+    std::uint64_t callback_revision = 1) noexcept;

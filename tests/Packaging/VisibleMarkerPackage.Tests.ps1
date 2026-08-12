@@ -453,21 +453,25 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
         Invoke-Patcher2Migration @arguments
     }
 
-    It 'backs up and disables only the four exact legacy providers after owned extension validation' {
+    It 'backs up and disables only the three superseded providers while preserving optional legacy healing' {
         $case = New-TestAddonMigrationCase -Name 'migration-success'
         $officialHash = (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'd3d11.dll') -Algorithm SHA256).Hash
         $result = Invoke-TestAddonMigration -Case $case
 
         $result.Status | Should Be 'Committed'
         (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash | Should Be (Get-FileHash -LiteralPath $case.StagedExtension -Algorithm SHA256).Hash
-        foreach ($provider in @('arcdps_bridge.dll', 'arcdps_healing_stats.dll', 'd3d9_arcdps_table.dll', 'arcdps_unofficial_extras.dll')) {
+        foreach ($provider in @('arcdps_bridge.dll', 'd3d9_arcdps_table.dll', 'arcdps_unofficial_extras.dll')) {
             (Test-Path -LiteralPath (Join-Path $case.GameRoot $provider)) | Should Be $false
             (Test-Path -LiteralPath (Join-Path $result.MigrationRoot "backup\$provider")) | Should Be $true
         }
-        foreach ($configName in @('arcdps_bridge.ini', 'arcdps_healing_stats.ini', 'arcdps_table.ini', 'arcdps_unofficial_extras.ini')) {
+        foreach ($configName in @('arcdps_bridge.ini', 'arcdps_table.ini', 'arcdps_unofficial_extras.ini')) {
             (Test-Path -LiteralPath (Join-Path $case.GameRoot $configName)) | Should Be $true
             (Test-Path -LiteralPath (Join-Path $result.MigrationRoot "backup\configuration\$configName")) | Should Be $true
         }
+        (Test-Path -LiteralPath (Join-Path $case.GameRoot 'arcdps_healing_stats.dll')) | Should Be $true
+        (Test-Path -LiteralPath (Join-Path $case.GameRoot 'arcdps_healing_stats.ini')) | Should Be $true
+        (Test-Path -LiteralPath (Join-Path $result.MigrationRoot 'backup\arcdps_healing_stats.dll')) | Should Be $false
+        (Test-Path -LiteralPath (Join-Path $result.MigrationRoot 'backup\configuration\arcdps_healing_stats.ini')) | Should Be $false
         (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'd3d11.dll') -Algorithm SHA256).Hash | Should Be $officialHash
         (Test-Path -LiteralPath (Join-Path $case.GameRoot 'arcdps_bridge.dll.old')) | Should Be $true
         (Test-Path -LiteralPath (Join-Path $case.GameRoot 'my_arcdps_healing_stats.dll')) | Should Be $true
@@ -866,7 +870,7 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
             }
         }
 
-        $script:rollbackSourceWritesBlocked | Should BeGreaterThan 5
+        $script:rollbackSourceWritesBlocked | Should Be ($script:GW2CitadelSupersededProviders.Count + 2)
         $recovered = Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json
         $recovered.status | Should Be 'Recovered'
         (Get-GW2CitadelFileSha256Strict -Path $recovered.extension.target) | Should Be $recovered.extension.priorSha256
@@ -1015,6 +1019,12 @@ Describe 'Patcher 2 compatibility state and owned manifest' {
         @($manifest.ownedAssets).Count | Should Be 2
         @($manifest.ownedAssets.name) | Should Be @('GW2Citadel.exe', 'arcdps_gw2citadel.dll')
         @($manifest.ownedAssets | Where-Object name -ceq 'd3d11.dll').Count | Should Be 0
+        @($manifest.optionalLegacyProviders).Count | Should Be 1
+        $manifest.optionalLegacyProviders[0].name | Should Be 'arcdps_healing_stats.dll'
+        $manifest.optionalLegacyProviders[0].required | Should Be $false
+        $manifest.optionalLegacyProviders[0].ownedByGW2Citadel | Should Be $false
+        $manifest.optionalLegacyProviders[0].migrationAction | Should Be 'preserve'
+        $manifest.optionalLegacyProviders[0].liveReception | Should Be 'not provided by owned extension'
         $manifest.repositoryOrigin | Should Be 'https://github.com/gameforgecollective/GW2Citadel'
         $manifest.published | Should Be $false
         $manifest.dataClassification | Should Match 'non-production'
@@ -1083,6 +1093,18 @@ Describe 'Patcher 2 compatibility state and owned manifest' {
         $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
         $manifest.published = 'false'
         (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
+
+        foreach ($mutation in @(
+            @{ field = 'name'; value = 'different.dll' },
+            @{ field = 'required'; value = $true },
+            @{ field = 'ownedByGW2Citadel'; value = $true },
+            @{ field = 'migrationAction'; value = 'disable' },
+            @{ field = 'liveReception'; value = 'provided by owned extension' }
+        )) {
+            $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+            $manifest.optionalLegacyProviders[0].($mutation.field) = $mutation.value
+            (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
+        }
     }
 
     It 'parses the exact signed byte snapshot even if the source path changes after reading' {
@@ -2940,5 +2962,51 @@ Describe 'Game and bridge safety boundaries' {
 
         (Test-Path -LiteralPath (Join-Path $recognition 'stale.bin')) | Should Be $false
         ((Get-Content -LiteralPath (Join-Path $dataRoot 'marker-cache\cache-schema.json') -Raw | ConvertFrom-Json).schemaVersion) | Should Be 7
+    }
+}
+
+Describe 'Patcher 2 owned-extension compatibility file gate' {
+    BeforeEach {
+        $script:gateCaseRoot = Join-Path $TestDrive ('owned-extension-gate-' + [guid]::NewGuid().ToString('N'))
+        $script:gateGameRoot = Join-Path $script:gateCaseRoot 'game'
+        $script:gateInstallRoot = Join-Path $script:gateCaseRoot 'install'
+        $script:gateUpdaterRoot = Join-Path $script:gateCaseRoot 'updater'
+        New-Item -ItemType Directory -Path $script:gateGameRoot, $script:gateInstallRoot, $script:gateUpdaterRoot -Force | Out-Null
+        New-TestProviderPe -Path (Join-Path $script:gateGameRoot 'Gw2-64.exe') -Exports @('dummy')
+        New-TestProviderPe -Path (Join-Path $script:gateInstallRoot 'GW2Citadel.exe') -Exports @('dummy')
+        Set-Content -LiteralPath (Join-Path $script:gateGameRoot 'arcdps_gw2citadel.dll') -Value 'owned extension bytes'
+        $script:gateExtensionHash = (Get-FileHash -LiteralPath (Join-Path $script:gateGameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash
+    }
+
+    It 'journals an unknown-build disable without mutating while any relevant process is active' {
+        $journalPath = Set-GW2CitadelOwnedExtensionGateIntent -GamePath $script:gateGameRoot -InstallRoot $script:gateInstallRoot -UpdaterRoot $script:gateUpdaterRoot -DesiredState Disabled -ExpectedSha256 $script:gateExtensionHash
+
+        (Test-Path -LiteralPath (Join-Path $script:gateGameRoot 'arcdps_gw2citadel.dll') -PathType Leaf) | Should Be $true
+        { Invoke-GW2CitadelOwnedExtensionGate -JournalPath $journalPath -GamePath $script:gateGameRoot -InstallRoot $script:gateInstallRoot -UpdaterRoot $script:gateUpdaterRoot -RunningProcessNames @('Gw2-64') } | Should Throw
+        (Test-Path -LiteralPath (Join-Path $script:gateGameRoot 'arcdps_gw2citadel.dll') -PathType Leaf) | Should Be $true
+        (Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json).status | Should Be 'Prepared'
+    }
+
+    It 'disables and later re-enables the exact owned extension through a recoverable journal' {
+        $journalPath = Set-GW2CitadelOwnedExtensionGateIntent -GamePath $script:gateGameRoot -InstallRoot $script:gateInstallRoot -UpdaterRoot $script:gateUpdaterRoot -DesiredState Disabled -ExpectedSha256 $script:gateExtensionHash
+
+        { Invoke-GW2CitadelOwnedExtensionGate -JournalPath $journalPath -GamePath $script:gateGameRoot -InstallRoot $script:gateInstallRoot -UpdaterRoot $script:gateUpdaterRoot -RunningProcessNames @() -AfterAtomicMoveAction { throw 'simulated interruption after rename' } } | Should Throw
+        (Test-Path -LiteralPath (Join-Path $script:gateGameRoot 'arcdps_gw2citadel.dll') -PathType Leaf) | Should Be $false
+
+        $recovered = Invoke-GW2CitadelOwnedExtensionGate -JournalPath $journalPath -GamePath $script:gateGameRoot -InstallRoot $script:gateInstallRoot -UpdaterRoot $script:gateUpdaterRoot -RunningProcessNames @()
+        $recovered.Status | Should Be 'Committed'
+        (Get-FileHash -LiteralPath $recovered.DisabledPath -Algorithm SHA256).Hash | Should Be $script:gateExtensionHash
+
+        $enableJournal = Set-GW2CitadelOwnedExtensionGateIntent -GamePath $script:gateGameRoot -InstallRoot $script:gateInstallRoot -UpdaterRoot $script:gateUpdaterRoot -DesiredState Enabled -ExpectedSha256 $script:gateExtensionHash
+        $enabled = Invoke-GW2CitadelOwnedExtensionGate -JournalPath $enableJournal -GamePath $script:gateGameRoot -InstallRoot $script:gateInstallRoot -UpdaterRoot $script:gateUpdaterRoot -RunningProcessNames @()
+
+        $enabled.Status | Should Be 'Committed'
+        (Get-FileHash -LiteralPath (Join-Path $script:gateGameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash | Should Be $script:gateExtensionHash
+        (Test-Path -LiteralPath $enabled.DisabledPath) | Should Be $false
+    }
+
+    It 'keeps the optional legacy healing provider and configuration outside the exact superseded allowlist' {
+        ($script:GW2CitadelSupersededProviders -ccontains 'arcdps_healing_stats.dll') | Should Be $false
+        ($script:GW2CitadelSupersededProviderConfigurations -ccontains 'arcdps_healing_stats.ini') | Should Be $false
     }
 }

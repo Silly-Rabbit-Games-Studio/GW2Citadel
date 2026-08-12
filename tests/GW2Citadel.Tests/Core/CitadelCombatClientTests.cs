@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO.Pipes;
+using System.Runtime.CompilerServices;
 using System.Text;
 using GW2Citadel.Core;
 using GW2Citadel.Protocol;
@@ -11,6 +12,7 @@ namespace GW2Citadel.Tests.Core;
 
 public sealed class CitadelCombatClientTests
 {
+    private static readonly ConditionalWeakTable<PipeStream, SequenceState> ServerSequences = new();
     [Fact]
     public async Task MissingPipeReturnsMissingAndCancellationReturnsCancelled()
     {
@@ -142,6 +144,38 @@ public sealed class CitadelCombatClientTests
         Assert.Equal((ushort)2, combat.Actor.Subgroup);
         Assert.Equal((uint)77, combat.BarrierDamage);
         Assert.Equal("Skill", combat.SkillName);
+        Assert.Equal((ulong)42, combat.CallbackId);
+        Assert.Equal((ulong)1, combat.CallbackRevision);
+    }
+
+    [Fact]
+    public async Task RejectsNonMonotonicTransportSequenceWithinAConnection()
+    {
+        string noncePath = WriteNonce();
+        string pipeName = UniquePipeName();
+        var observed = new ConcurrentQueue<long>();
+        try
+        {
+            Task server = RunServerAsync(pipeName, async pipe =>
+            {
+                await ReadMessageAsync(pipe);
+                await WriteEnvelopeAsync(pipe, CombatMessageKind.Hello, "test-4.0"u8.ToArray(), sequence: 0);
+                await WriteEnvelopeAsync(pipe, CombatMessageKind.CombatEvent, DamagePayload(amount: 2), sequence: 2);
+                await WriteEnvelopeAsync(pipe, CombatMessageKind.CombatEvent, DamagePayload(amount: 1), sequence: 1);
+            });
+            await using var client = new CitadelCombatClient(pipeName, noncePath);
+            client.EventReceived += value => observed.Enqueue(value.Amount);
+
+            CombatConnectResult result = await client.ConnectOnceAsync(CancellationToken.None);
+            await server;
+
+            Assert.Equal(CombatConnectionStatus.Rejected, result.Status);
+            Assert.Equal(new long[] { 2 }, observed.ToArray());
+        }
+        finally
+        {
+            File.Delete(noncePath);
+        }
     }
 
     [Fact]
@@ -319,8 +353,15 @@ public sealed class CitadelCombatClientTests
         catch (IOException) { }
     }
 
-    private static Task WriteEnvelopeAsync(PipeStream pipe, CombatMessageKind kind, byte[] payload) =>
-        WriteMessageAsync(pipe, CombatFrameCodec.Encode(new CombatEnvelope(2, 0, kind, payload)));
+    private static Task WriteEnvelopeAsync(
+        PipeStream pipe,
+        CombatMessageKind kind,
+        byte[] payload,
+        ulong? sequence = null)
+    {
+        ulong actual = sequence ?? ServerSequences.GetOrCreateValue(pipe).Next++;
+        return WriteMessageAsync(pipe, CombatFrameCodec.Encode(new CombatEnvelope(2, actual, kind, payload)));
+    }
 
     private static async Task WriteMessageAsync(PipeStream pipe, byte[] bytes)
     {
@@ -338,7 +379,7 @@ public sealed class CitadelCombatClientTests
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
-        writer.Write((byte)1); // payload format
+        writer.Write((byte)2); // payload format
         writer.Write((byte)1); // ConvertedEventKind::Damage
         writer.Write((byte)0); // ContextKind::None
         writer.Write((byte)0); // AgentChangeKind::None
@@ -349,6 +390,8 @@ public sealed class CitadelCombatClientTests
         writer.Write(amount);
         writer.Write((long)0);
         writer.Write((uint)77);
+        writer.Write((ulong)42); // arcDPS callback id
+        writer.Write((ulong)1); // cbtevent revision
         WriteActor(writer, 11, 12, "Actor", "", subgroup: 2);
         WriteActor(writer, 21, 0, "Target", "", subgroup: 0);
         WriteString(writer, "Skill");
@@ -376,5 +419,10 @@ public sealed class CitadelCombatClientTests
         byte[] bytes = Encoding.UTF8.GetBytes(value);
         writer.Write((ushort)bytes.Length);
         writer.Write(bytes);
+    }
+
+    private sealed class SequenceState
+    {
+        public ulong Next;
     }
 }

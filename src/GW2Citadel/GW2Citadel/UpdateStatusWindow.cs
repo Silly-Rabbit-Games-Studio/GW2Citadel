@@ -13,6 +13,9 @@ public sealed class UpdateStatusWindow : Window
     private readonly UpdateNotificationMonitor _monitor;
     private readonly TextBlock _persistentTitle;
     private readonly TextBlock _persistentMessage;
+    private readonly StackPanel _planActionPanel;
+    private readonly TextBlock _planActionTitle;
+    private readonly TextBlock _planActionMessage;
     private readonly Border _toast;
     private readonly TextBlock _toastTitle;
     private readonly TextBlock _toastMessage;
@@ -53,10 +56,24 @@ public sealed class UpdateStatusWindow : Window
         AutomationProperties.SetName(_action, UpdateNotification.OfficialArcDpsActionLabel);
         _action.Click += ConfirmOfficialArcDps;
 
+        _planActionTitle = MakeText(FontWeights.Bold, 11, Brushes.White);
+        _planActionMessage = MakeText(
+            FontWeights.Normal,
+            10,
+            new SolidColorBrush(Color.FromRgb(210, 218, 228)));
+        _planActionPanel = new StackPanel
+        {
+            Margin = new Thickness(0, 7, 0, 0),
+            Visibility = Visibility.Collapsed
+        };
+        _planActionPanel.Children.Add(_planActionTitle);
+        _planActionPanel.Children.Add(_planActionMessage);
+        _planActionPanel.Children.Add(_action);
+
         var persistentContent = new StackPanel();
         persistentContent.Children.Add(_persistentTitle);
         persistentContent.Children.Add(_persistentMessage);
-        persistentContent.Children.Add(_action);
+        persistentContent.Children.Add(_planActionPanel);
         var persistent = new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(245, 22, 28, 37)),
@@ -138,11 +155,17 @@ public sealed class UpdateStatusWindow : Window
     public void RefreshStatus()
     {
         UpdateNotification current = _monitor.Current;
+        UpdateNotification? planAction = _monitor.CurrentPlanAction;
         UpdateNotification? result = _monitor.CurrentResult;
         UpdateNotification? transition = SelectTransition(_shown, current, result);
         _persistentTitle.Text = current.Title;
         _persistentMessage.Text = current.Message;
-        _action.Visibility = current.RequiresConfirmation ? Visibility.Visible : Visibility.Collapsed;
+        UpdateNotification? actionable = planAction ?? (current.RequiresConfirmation ? current : null);
+        _planActionPanel.Visibility = actionable is null ? Visibility.Collapsed : Visibility.Visible;
+        _planActionTitle.Text = actionable?.Title ?? string.Empty;
+        _planActionMessage.Text = actionable?.Message ?? string.Empty;
+        _action.Content = actionable?.ActionLabel ?? UpdateNotification.OfficialArcDpsActionLabel;
+        _action.Visibility = actionable?.RequiresConfirmation == true ? Visibility.Visible : Visibility.Collapsed;
         if (transition is not null &&
             (_toast.Visibility != Visibility.Visible ||
              !string.Equals(_toastShown?.Identity, transition.Identity, StringComparison.Ordinal)))
@@ -190,6 +213,7 @@ public sealed class UpdateStatusWindow : Window
     {
         _persistentTitle.Text = notice.Title;
         _persistentMessage.Text = notice.Message;
+        _planActionPanel.Visibility = Visibility.Collapsed;
         _action.Visibility = Visibility.Collapsed;
         _toastTitle.Text = notice.Title;
         _toastMessage.Text = notice.Message;

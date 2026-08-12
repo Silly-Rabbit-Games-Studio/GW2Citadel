@@ -141,6 +141,81 @@ bool StopIsIdempotentAndRejectsPostStopEvents() {
     return !sink.AcceptCombat(FakeCombatEvent()) && sink.PendingCount() == 0;
 }
 
+bool OutOfOrderCallbacksAreEmittedInDocumentedNonzeroIdOrder() {
+    CitadelEventSink sink;
+    if (!sink.Start()) return false;
+    cbtevent second = FakeCombatEvent();
+    second.value = 2;
+    cbtevent third = FakeCombatEvent();
+    third.value = 3;
+    const bool accepted_third = sink.AcceptCombat(third, nullptr, nullptr, nullptr, 3, 1);
+    const bool waited_for_second = sink.PendingCount() == 0;
+    const bool accepted_second = sink.AcceptCombat(second, nullptr, nullptr, nullptr, 2, 1);
+
+    CitadelEvent first{};
+    CitadelEvent next{};
+    const bool ordered = sink.PopPendingForTest(first) &&
+        sink.PopPendingForTest(next) &&
+        first.callback_id == 2 && first.amount == 2 &&
+        next.callback_id == 3 && next.amount == 3;
+    sink.Stop();
+    return accepted_third && waited_for_second && accepted_second && ordered;
+}
+
+bool ConcurrentOrderingContentionDropsWithoutPublishingOutOfOrder() {
+    CitadelEventSink sink;
+    if (!sink.Start()) return false;
+    cbtevent second = FakeCombatEvent();
+    second.value = 2;
+    cbtevent third = FakeCombatEvent();
+    third.value = 3;
+    cbtevent fourth = FakeCombatEvent();
+    fourth.value = 4;
+    g_callback_pause.Reset();
+    g_callback_pause.ArmPause(ExtensionTestPausePoint::OrderingLockHeld);
+    std::thread earlier([&] {
+        sink.AcceptCombat(second, nullptr, nullptr, nullptr, 2, 1);
+    });
+    if (!g_callback_pause.WaitForPause(ExtensionTestPausePoint::OrderingLockHeld)) {
+        ReleaseAllPausesThenJoin(earlier);
+        sink.Stop();
+        return false;
+    }
+
+    const bool rejected_contended = !sink.AcceptCombat(third, nullptr, nullptr, nullptr, 3, 1);
+    g_callback_pause.ReleasePause(ExtensionTestPausePoint::OrderingLockHeld);
+    earlier.join();
+    const bool accepted_after_gap = sink.AcceptCombat(fourth, nullptr, nullptr, nullptr, 4, 1);
+    CitadelEvent observed{};
+    CitadelEvent unexpected{};
+    const bool only_next_safe_id = sink.PopPendingForTest(observed) &&
+        observed.callback_id == 4 && observed.amount == 4 &&
+        !sink.PopPendingForTest(unexpected);
+    const bool drops_counted = sink.DroppedCount() >= 2;
+    sink.Stop();
+    return rejected_contended && accepted_after_gap && only_next_safe_id && drops_counted;
+}
+
+bool ZeroIdsRemainUnorderedAndRevisionValidationFailsClosed() {
+    CitadelEventSink sink;
+    if (!sink.Start()) return false;
+    cbtevent first = FakeCombatEvent();
+    first.value = 10;
+    cbtevent second = FakeCombatEvent();
+    second.value = 20;
+    const bool accepted_first = sink.AcceptCombat(first, nullptr, nullptr, nullptr, 0, 1);
+    const bool accepted_second = sink.AcceptCombat(second, nullptr, nullptr, nullptr, 0, 1);
+    const bool rejected_revision = !sink.AcceptCombat(second, nullptr, nullptr, nullptr, 4, 2);
+    CitadelEvent observed_first{};
+    CitadelEvent observed_second{};
+    const bool arrival_order_only = sink.PopPendingForTest(observed_first) &&
+        sink.PopPendingForTest(observed_second) &&
+        observed_first.callback_id == 0 && observed_first.amount == 10 &&
+        observed_second.callback_id == 0 && observed_second.amount == 20;
+    sink.Stop();
+    return accepted_first && accepted_second && rejected_revision && arrival_order_only;
+}
+
 bool LifecycleExportsStartAndReleaseTheSink() {
     const auto initAddress = get_init_addr(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0);
     if (initAddress == nullptr) return false;
@@ -301,6 +376,15 @@ bool TimeoutCleanupReleasesEveryArmedGate() {
 int main() {
     if (!StopIsIdempotentAndRejectsPostStopEvents()) {
         return Fail("Stop must be idempotent and reject events after shutdown.");
+    }
+    if (!OutOfOrderCallbacksAreEmittedInDocumentedNonzeroIdOrder()) {
+        return Fail("Out-of-order nonzero callback IDs must be restored to documented order.");
+    }
+    if (!ConcurrentOrderingContentionDropsWithoutPublishingOutOfOrder()) {
+        return Fail("Contended callbacks must drop bounded work without publishing out of order.");
+    }
+    if (!ZeroIdsRemainUnorderedAndRevisionValidationFailsClosed()) {
+        return Fail("Zero IDs must keep callback arrival behavior and unsupported revisions must be rejected.");
     }
     if (!LifecycleExportsStartAndReleaseTheSink()) {
         return Fail("Lifecycle exports must initialize and release the event sink.");

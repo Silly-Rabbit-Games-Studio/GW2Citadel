@@ -8,6 +8,7 @@ param(
     [switch]$RunProductionUpdateCheck,
     [switch]$InstallPendingUpdate,
     [switch]$RecoverIncompleteUpdate,
+    [switch]$ApplyCompatibilityGate,
     [switch]$SimplifyInstallation,
     [int]$MaximumUpdateChecks = 0,
     [string]$ManifestPath,
@@ -47,13 +48,11 @@ $script:GW2BuildUrl = 'https://api.guildwars2.com/v2/build'
 $script:Patcher2ManifestFeedUrl = 'https://github.com/gameforgecollective/GW2Citadel/releases/latest/download/GW2Citadel-patcher2-preview.json'
 $script:GW2CitadelSupersededProviders = @(
     'arcdps_bridge.dll',
-    'arcdps_healing_stats.dll',
     'd3d9_arcdps_table.dll',
     'arcdps_unofficial_extras.dll'
 )
 $script:GW2CitadelSupersededProviderConfigurations = @(
     'arcdps_bridge.ini',
-    'arcdps_healing_stats.ini',
     'arcdps_table.ini',
     'arcdps_unofficial_extras.ini'
 )
@@ -205,11 +204,22 @@ function Test-GW2CitadelPatcher2Manifest {
             }
         }
 
+        $optionalLegacyProviders = @($Manifest.optionalLegacyProviders)
+        if ($optionalLegacyProviders.Count -ne 1) { return $false }
+        $optionalHealing = $optionalLegacyProviders[0]
+
         return $Manifest.officialProvider.name -ceq 'd3d11.dll' -and
             $Manifest.officialProvider.ownedByGW2Citadel -eq $false -and
             [string]$Manifest.officialProvider.downloadUrl -ceq $script:ArcDpsDownloadUrl -and
             $Manifest.officialProvider.requiresUserConfirmation -eq $true -and
-            $Manifest.officialProvider.requiresUserConfirmation -is [bool]
+            $Manifest.officialProvider.requiresUserConfirmation -is [bool] -and
+            $optionalHealing.name -ceq 'arcdps_healing_stats.dll' -and
+            $optionalHealing.required -eq $false -and
+            $optionalHealing.required -is [bool] -and
+            $optionalHealing.ownedByGW2Citadel -eq $false -and
+            $optionalHealing.ownedByGW2Citadel -is [bool] -and
+            $optionalHealing.migrationAction -ceq 'preserve' -and
+            $optionalHealing.liveReception -ceq 'not provided by owned extension'
     }
     catch { return $false }
 }
@@ -1683,6 +1693,191 @@ function Assert-GW2CitadelLockedMigrationFile {
     if ([IO.Path]::GetFullPath([GW2CitadelMigrationNative]::GetFinalPath($Stream)) -ine [IO.Path]::GetFullPath($ExpectedPath) -or
         (Get-GW2CitadelOpenStreamSha256 -Stream $Stream) -cne $ExpectedSha256) {
         throw 'A locked migration file changed identity or SHA-256.'
+    }
+}
+
+function Get-GW2CitadelOwnedExtensionGateJournalPath {
+    param([Parameter(Mandatory = $true)][string]$UpdaterRoot)
+
+    Join-Path ([IO.Path]::GetFullPath($UpdaterRoot).TrimEnd('\')) 'extension-gate\extension-gate.json'
+}
+
+function Assert-GW2CitadelOwnedExtensionGateJournal {
+    param(
+        [Parameter(Mandatory = $true)]$Journal,
+        [Parameter(Mandatory = $true)][string]$JournalPath,
+        [Parameter(Mandatory = $true)][string]$GamePath,
+        [Parameter(Mandatory = $true)][string]$InstallRoot,
+        [Parameter(Mandatory = $true)][string]$UpdaterRoot
+    )
+
+    $game = [IO.Path]::GetFullPath($GamePath).TrimEnd('\')
+    $install = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
+    $updater = [IO.Path]::GetFullPath($UpdaterRoot).TrimEnd('\')
+    $expectedJournal = Get-GW2CitadelOwnedExtensionGateJournalPath -UpdaterRoot $updater
+    $expectedActive = Join-Path $game 'arcdps_gw2citadel.dll'
+    $expectedDisabled = Join-Path $game '.gw2citadel-disabled\compatibility-gate\arcdps_gw2citadel.dll'
+    if ([long]$Journal.schemaVersion -ne 1 -or
+        @('Prepared', 'Committed', 'RecoveryFailed') -cnotcontains [string]$Journal.status -or
+        @('Enabled', 'Disabled') -cnotcontains [string]$Journal.desiredState -or
+        [IO.Path]::GetFullPath([string]$Journal.gameRoot).TrimEnd('\') -ine $game -or
+        [IO.Path]::GetFullPath([string]$Journal.installRoot).TrimEnd('\') -ine $install -or
+        [IO.Path]::GetFullPath([string]$Journal.updaterRoot).TrimEnd('\') -ine $updater -or
+        [IO.Path]::GetFullPath([string]$Journal.journalPath) -ine $expectedJournal -or
+        [IO.Path]::GetFullPath($JournalPath) -ine $expectedJournal -or
+        [IO.Path]::GetFullPath([string]$Journal.activePath) -ine $expectedActive -or
+        [IO.Path]::GetFullPath([string]$Journal.disabledPath) -ine $expectedDisabled -or
+        -not (Test-GW2CitadelPathWithinRoot -Root $game -Path ([string]$Journal.activePath)) -or
+        -not (Test-GW2CitadelPathWithinRoot -Root $game -Path ([string]$Journal.disabledPath)) -or
+        -not (Test-GW2CitadelPathWithinRoot -Root $updater -Path $expectedJournal) -or
+        -not (Test-GW2CitadelSha256 -Value ([string]$Journal.expectedSha256))) {
+        throw 'The owned-extension compatibility gate journal escaped its exact trusted roots or schema.'
+    }
+    return $Journal
+}
+
+function Set-GW2CitadelOwnedExtensionGateIntent {
+    param(
+        [Parameter(Mandatory = $true)][string]$GamePath,
+        [Parameter(Mandatory = $true)][string]$InstallRoot,
+        [Parameter(Mandatory = $true)][string]$UpdaterRoot,
+        [Parameter(Mandatory = $true)][ValidateSet('Enabled', 'Disabled')][string]$DesiredState,
+        [Parameter(Mandatory = $true)][string]$ExpectedSha256
+    )
+
+    if (-not (Test-GW2CitadelSha256 -Value $ExpectedSha256)) {
+        throw 'The owned-extension compatibility gate requires an exact SHA-256.'
+    }
+    $game = [IO.Path]::GetFullPath($GamePath).TrimEnd('\')
+    $install = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
+    $updater = [IO.Path]::GetFullPath($UpdaterRoot).TrimEnd('\')
+    $journalPath = Get-GW2CitadelOwnedExtensionGateJournalPath -UpdaterRoot $updater
+    $activePath = Join-Path $game 'arcdps_gw2citadel.dll'
+    $disabledPath = Join-Path $game '.gw2citadel-disabled\compatibility-gate\arcdps_gw2citadel.dll'
+    if (-not (Test-GW2CitadelPathWithinRoot -Root $game -Path $activePath) -or
+        -not (Test-GW2CitadelPathWithinRoot -Root $game -Path $disabledPath) -or
+        -not (Test-GW2CitadelPathWithinRoot -Root $updater -Path $journalPath)) {
+        throw 'The owned-extension compatibility gate requires trusted non-reparse game and updater roots.'
+    }
+
+    if (Test-Path -LiteralPath $journalPath -PathType Leaf) {
+        $existing = Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json
+        Assert-GW2CitadelOwnedExtensionGateJournal -Journal $existing -JournalPath $journalPath -GamePath $game -InstallRoot $install -UpdaterRoot $updater | Out-Null
+        if ([string]$existing.status -ne 'Committed') {
+            if ([string]$existing.desiredState -cne $DesiredState -or
+                [string]$existing.expectedSha256 -cne $ExpectedSha256) {
+                throw 'An incomplete owned-extension compatibility gate must recover before its intent can change.'
+            }
+            return $journalPath
+        }
+    }
+
+    $source = if (Test-Path -LiteralPath $activePath -PathType Leaf) { $activePath }
+        elseif (Test-Path -LiteralPath $disabledPath -PathType Leaf) { $disabledPath }
+        else { throw 'No installed owned extension is available to gate.' }
+    if ((Get-GW2CitadelFileSha256Strict -Path $source) -cne $ExpectedSha256) {
+        throw 'The installed owned extension changed before its compatibility gate was journaled.'
+    }
+    $journal = [ordered]@{
+        schemaVersion = 1
+        status = 'Prepared'
+        desiredState = $DesiredState
+        gameRoot = $game
+        installRoot = $install
+        updaterRoot = $updater
+        journalPath = $journalPath
+        activePath = $activePath
+        disabledPath = $disabledPath
+        expectedSha256 = $ExpectedSha256
+        pendingOperation = $null
+        operations = @()
+        createdUtc = [datetime]::UtcNow.ToString('o')
+        committedUtc = $null
+        error = $null
+    }
+    Write-GW2CitadelDurableJson -Path $journalPath -Value $journal
+    return $journalPath
+}
+
+function Invoke-GW2CitadelOwnedExtensionGate {
+    param(
+        [Parameter(Mandatory = $true)][string]$JournalPath,
+        [string]$GamePath,
+        [string]$InstallRoot,
+        [string]$UpdaterRoot,
+        [string[]]$RunningProcessNames,
+        [scriptblock]$ProcessIdentityAction,
+        [scriptblock]$BeforeAtomicMoveAction,
+        [scriptblock]$AfterAtomicMoveAction
+    )
+
+    $journal = Get-Content -LiteralPath $JournalPath -Raw | ConvertFrom-Json
+    if ([string]::IsNullOrWhiteSpace($GamePath)) { $GamePath = [string]$journal.gameRoot }
+    if ([string]::IsNullOrWhiteSpace($InstallRoot)) { $InstallRoot = [string]$journal.installRoot }
+    if ([string]::IsNullOrWhiteSpace($UpdaterRoot)) { $UpdaterRoot = [string]$journal.updaterRoot }
+    Assert-GW2CitadelOwnedExtensionGateJournal -Journal $journal -JournalPath $JournalPath -GamePath $GamePath -InstallRoot $InstallRoot -UpdaterRoot $UpdaterRoot | Out-Null
+    if ([string]$journal.status -ceq 'Committed') {
+        return [pscustomobject]@{ Status = 'Committed'; JournalPath = $JournalPath; ActivePath = [string]$journal.activePath; DisabledPath = [string]$journal.disabledPath }
+    }
+
+    if ($PSBoundParameters.ContainsKey('RunningProcessNames')) {
+        $ProcessIdentityAction = { $RunningProcessNames }.GetNewClosure()
+    }
+    elseif (-not $ProcessIdentityAction) {
+        $ProcessIdentityAction = { Get-GW2CitadelRunningProcessNames }
+    }
+    Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
+    $mutex = Enter-GW2CitadelAppInstallMutex -LockPath (Join-Path $UpdaterRoot 'app-install.lock')
+    if (-not $mutex) { throw 'Another GW2Citadel application or installer owns the compatibility-gate window.' }
+    $launchHandles = @()
+    $sourceLock = $null
+    try {
+        Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
+        $launchHandles = @(Enter-GW2CitadelMigrationLaunchExclusion -GamePath $GamePath -InstallRoot $InstallRoot)
+        Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
+        $source = if ([string]$journal.desiredState -ceq 'Disabled') { [string]$journal.activePath } else { [string]$journal.disabledPath }
+        $destination = if ([string]$journal.desiredState -ceq 'Disabled') { [string]$journal.disabledPath } else { [string]$journal.activePath }
+        if ((Test-Path -LiteralPath $destination -PathType Leaf) -and -not (Test-Path -LiteralPath $source)) {
+            if ((Get-GW2CitadelFileSha256Strict -Path $destination) -cne [string]$journal.expectedSha256) {
+                throw 'The recovered owned-extension compatibility destination has an unexpected SHA-256.'
+            }
+        }
+        else {
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf) -or (Test-Path -LiteralPath $destination)) {
+                throw 'The owned-extension compatibility gate found an ambiguous active/disabled layout.'
+            }
+            $sourceLock = [GW2CitadelMigrationNative]::OpenProvider($source)
+            Assert-GW2CitadelLockedMigrationFile -Stream $sourceLock -ExpectedPath $source -ExpectedSha256 ([string]$journal.expectedSha256)
+            New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+            $operation = [pscustomobject]@{ Kind = [string]$journal.desiredState; Source = $source; Destination = $destination; Sha256 = [string]$journal.expectedSha256 }
+            $journal.pendingOperation = $operation
+            Write-GW2CitadelDurableJson -Path $JournalPath -Value $journal
+            if ($BeforeAtomicMoveAction) { & $BeforeAtomicMoveAction $JournalPath $operation }
+            Assert-GW2CitadelMigrationProcessesClosed -ProcessIdentityAction $ProcessIdentityAction
+            [GW2CitadelMigrationNative]::RenameProvider($sourceLock, $destination)
+            if ($AfterAtomicMoveAction) { & $AfterAtomicMoveAction $JournalPath $operation }
+            Assert-GW2CitadelLockedMigrationFile -Stream $sourceLock -ExpectedPath $destination -ExpectedSha256 ([string]$journal.expectedSha256)
+            $operations = @($journal.operations)
+            $operations += [pscustomobject]@{ kind = [string]$journal.desiredState; source = $source; destination = $destination; sha256 = [string]$journal.expectedSha256; completedUtc = [datetime]::UtcNow.ToString('o') }
+            $journal.operations = $operations
+        }
+        $journal.status = 'Committed'
+        $journal.pendingOperation = $null
+        $journal.committedUtc = [datetime]::UtcNow.ToString('o')
+        $journal.error = $null
+        Write-GW2CitadelDurableJson -Path $JournalPath -Value $journal
+        return [pscustomobject]@{ Status = 'Committed'; JournalPath = $JournalPath; ActivePath = [string]$journal.activePath; DisabledPath = [string]$journal.disabledPath }
+    }
+    catch {
+        $journal.status = 'RecoveryFailed'
+        $journal.error = $_.Exception.Message
+        Write-GW2CitadelDurableJson -Path $JournalPath -Value $journal
+        throw
+    }
+    finally {
+        if ($sourceLock) { $sourceLock.Dispose() }
+        foreach ($handle in $launchHandles) { $handle.Dispose() }
+        $mutex.Dispose()
     }
 }
 
@@ -4004,6 +4199,28 @@ function Invoke-GW2CitadelProductionUpdateCheck {
             }
         }
 
+        if (-not [string]::IsNullOrWhiteSpace($CompatibilityStatePath) -and
+            -not [string]::IsNullOrWhiteSpace($GamePath) -and
+            -not [string]::IsNullOrWhiteSpace($InstallRoot)) {
+            $activeExtension = Join-Path $GamePath 'arcdps_gw2citadel.dll'
+            $disabledExtension = Join-Path $GamePath '.gw2citadel-disabled\compatibility-gate\arcdps_gw2citadel.dll'
+            $presentExtensionPaths = @(@($activeExtension, $disabledExtension) |
+                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+            if ($presentExtensionPaths.Count -gt 1) {
+                throw 'The owned-extension compatibility gate found both active and disabled copies.'
+            }
+            if ($presentExtensionPaths.Count -eq 1) {
+                $authorized = -not [string]::IsNullOrWhiteSpace($OfficialGameBuild) -and
+                    (Test-GW2CitadelPatcher2StateAuthorizesBuild -Path $CompatibilityStatePath -GameBuild $OfficialGameBuild)
+                Set-GW2CitadelOwnedExtensionGateIntent `
+                    -GamePath $GamePath `
+                    -InstallRoot $InstallRoot `
+                    -UpdaterRoot $UpdaterRoot `
+                    -DesiredState $(if ($authorized) { 'Enabled' } else { 'Disabled' }) `
+                    -ExpectedSha256 (Get-GW2CitadelFileSha256Strict -Path $presentExtensionPaths[0]) | Out-Null
+            }
+        }
+
         $arcStatePath = Join-Path $UpdaterRoot 'arc-observation-state.json'
         $arcState = Read-GW2CitadelArcObservationState -Path $arcStatePath
         $lastArcVersion = if ($PSBoundParameters.ContainsKey('InstalledArcVersion')) { [string]$InstalledArcVersion } elseif ($arcState) { [string]$arcState.version } else { '' }
@@ -4349,6 +4566,10 @@ if (-not $LibraryMode) {
         if ($WaitForProcessId -gt 0) {
             Wait-GW2CitadelClosedInstallWindow -ProcessId $WaitForProcessId
         }
+        $extensionGateJournal = Get-GW2CitadelOwnedExtensionGateJournalPath -UpdaterRoot $updaterRoot
+        if (Test-Path -LiteralPath $extensionGateJournal -PathType Leaf) {
+            Invoke-GW2CitadelOwnedExtensionGate -JournalPath $extensionGateJournal -InstallRoot $InstallRoot -UpdaterRoot $updaterRoot | Out-Null
+        }
         $mutex = Enter-GW2CitadelAppInstallMutex -LockPath (Join-Path $updaterRoot 'app-install.lock')
         if (-not $mutex) { throw 'Another GW2Citadel application or installer owns the recovery window.' }
         try {
@@ -4363,6 +4584,16 @@ if (-not $LibraryMode) {
                 throw 'The recovery relaunch target is not the installed GW2Citadel executable.'
             }
             Start-Process -FilePath $expectedRelaunch -WorkingDirectory $InstallRoot | Out-Null
+        }
+    }
+    elseif ($ApplyCompatibilityGate) {
+        $updaterRoot = if ([string]::IsNullOrWhiteSpace($UpdaterRoot)) { Get-GW2CitadelUpdaterRoot } else { [IO.Path]::GetFullPath($UpdaterRoot) }
+        if ($WaitForProcessId -gt 0) {
+            Wait-GW2CitadelClosedInstallWindow -ProcessId $WaitForProcessId
+        }
+        $extensionGateJournal = Get-GW2CitadelOwnedExtensionGateJournalPath -UpdaterRoot $updaterRoot
+        if (Test-Path -LiteralPath $extensionGateJournal -PathType Leaf) {
+            Invoke-GW2CitadelOwnedExtensionGate -JournalPath $extensionGateJournal -GamePath $GamePath -InstallRoot $InstallRoot -UpdaterRoot $updaterRoot | Format-List | Out-Host
         }
     }
     elseif ($SimplifyInstallation) {
@@ -4416,8 +4647,13 @@ if (-not $LibraryMode) {
     }
     elseif ($InstallPendingUpdate) {
         if ([string]::IsNullOrWhiteSpace($PendingPlanPath)) { $PendingPlanPath = Join-Path (Get-GW2CitadelUpdaterRoot) 'pending-update.json' }
+        $pendingUpdaterRoot = Split-Path -Parent ([IO.Path]::GetFullPath($PendingPlanPath))
         if (Test-Path -LiteralPath $PendingPlanPath -PathType Leaf) {
             Install-GW2CitadelPendingUpdate -PendingPlanPath $PendingPlanPath -CurrentVersion $CurrentVersion -InstallRoot $InstallRoot -ArcDpsConsentPipeName $ArcDpsConsentPipeName -WaitForProcessId $WaitForProcessId | Format-List | Out-Host
+        }
+        $extensionGateJournal = Get-GW2CitadelOwnedExtensionGateJournalPath -UpdaterRoot $pendingUpdaterRoot
+        if (Test-Path -LiteralPath $extensionGateJournal -PathType Leaf) {
+            Invoke-GW2CitadelOwnedExtensionGate -JournalPath $extensionGateJournal -GamePath $GamePath -InstallRoot $InstallRoot -UpdaterRoot $pendingUpdaterRoot | Out-Null
         }
     }
     elseif ($RunUpdateScheduler) {

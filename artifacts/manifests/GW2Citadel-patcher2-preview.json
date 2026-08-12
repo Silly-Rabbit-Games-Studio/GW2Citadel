@@ -26,8 +26,8 @@
                         {
                             "name":  "arcdps_gw2citadel.dll",
                             "downloadUrl":  "https://github.com/gameforgecollective/GW2Citadel/releases/download/v0.2.0-preview.13-patcher2-fixture/arcdps_gw2citadel.dll",
-                            "sha256":  "42A116B34506BDFC13F9FD742BAD4A88CE1EBB3CD0F6F9EB83463200E2D8B0A2",
-                            "size":  71168,
+                            "sha256":  "112607AA9AA76E9E3EF1E914318195626E0AF4CF5347C3ADABFE11C696FCCF4D",
+                            "size":  74752,
                             "target":  "game\\arcdps_gw2citadel.dll",
                             "compatibleGw2Build":  {
                                                        "minimum":  170001,
@@ -41,5 +41,14 @@
                              "ownedByGW2Citadel":  false,
                              "downloadUrl":  "https://www.deltaconnected.com/arcdps/x64/d3d11.dll",
                              "requiresUserConfirmation":  true
-                         }
+                         },
+    "optionalLegacyProviders":  [
+                                    {
+                                        "name":  "arcdps_healing_stats.dll",
+                                        "required":  false,
+                                        "ownedByGW2Citadel":  false,
+                                        "migrationAction":  "preserve",
+                                        "liveReception":  "not provided by owned extension"
+                                    }
+                                ]
 }

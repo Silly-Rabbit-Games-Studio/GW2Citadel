@@ -47,8 +47,11 @@ public sealed record NormalizedCombatEvent(
     byte StateChange = 0,
     string Status = "")
 {
+    public ulong CallbackId { get; init; }
+    public ulong CallbackRevision { get; init; }
     public byte ContextKind { get; init; }
     public byte AgentChangeKind { get; init; }
     public ulong ContextSubgroup { get; init; }
     public uint BarrierDamage { get; init; }
+    public long Sequence { get; init; }
 }
