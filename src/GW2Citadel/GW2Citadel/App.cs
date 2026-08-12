@@ -25,7 +25,10 @@ public class App : Application
 		}
 
 		_combatSession = new OwnedProviderSession(_updates.CompatibilitySource);
-		var overlay = new OverlayWindow(_combatSession.Statistics);
+		var updateNotifications = UpdateNotificationMonitor.CreateDefault(
+			_updates.CompatibilitySource,
+			GameDetector.IsRunning);
+		var overlay = new OverlayWindow(_combatSession.Statistics, updateNotifications);
 		MainWindow = overlay;
 		overlay.Show();
 		_combatSession.TryStart();

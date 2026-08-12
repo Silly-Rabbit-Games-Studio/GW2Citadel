@@ -46,8 +46,20 @@ public sealed class SetupWindow : Window
 		IsEnabled = false
 	};
 
-	public SetupWindow()
+	private readonly UpdateNotificationMonitor? _updateNotifications;
+
+	private readonly Button _arcDpsUpdateButton = new Button
 	{
+		Content = UpdateNotification.OfficialArcDpsActionLabel,
+		HorizontalAlignment = HorizontalAlignment.Left,
+		Padding = new Thickness(11.0, 6.0, 11.0, 6.0),
+		Margin = new Thickness(0.0, 0.0, 0.0, 10.0),
+		Visibility = Visibility.Collapsed
+	};
+
+	public SetupWindow(UpdateNotificationMonitor? updateNotifications = null)
+	{
+		_updateNotifications = updateNotifications;
 		base.Title = "GW2Citadel Add-on Check";
 		base.Width = 650.0;
 		base.Height = 680.0;
@@ -66,6 +78,10 @@ public sealed class SetupWindow : Window
 		_simplifyButton.Click += delegate
 		{
 			SimplifyInstallation();
+		};
+		_arcDpsUpdateButton.Click += delegate
+		{
+			ConfirmOfficialArcDpsUpdate();
 		};
 		StackPanel stackPanel = new StackPanel
 		{
@@ -93,6 +109,7 @@ public sealed class SetupWindow : Window
 		stackPanel.Children.Add(_gameFolder);
 		stackPanel.Children.Add(button);
 		stackPanel.Children.Add(_simplifyButton);
+		stackPanel.Children.Add(_arcDpsUpdateButton);
 		stackPanel.Children.Add(_status);
 		stackPanel.Children.Add(new TextBlock
 		{
@@ -145,7 +162,33 @@ public sealed class SetupWindow : Window
 		base.Loaded += delegate
 		{
 			CheckFiles();
+			RefreshOfficialArcDpsAction();
 		};
+	}
+
+	private void RefreshOfficialArcDpsAction()
+	{
+		UpdateNotification? notice = _updateNotifications?.Current;
+		_arcDpsUpdateButton.Visibility = notice?.RequiresConfirmation == true
+			? Visibility.Visible
+			: Visibility.Collapsed;
+	}
+
+	private void ConfirmOfficialArcDpsUpdate()
+	{
+		try
+		{
+			if (_updateNotifications is null)
+				return;
+			_updateNotifications.OfficialArcDpsConfirmation.Authorize();
+			_status.Text = "Verified official arcDPS update authorized. Waiting for Guild Wars 2 and GW2Citadel to close.";
+			_arcDpsUpdateButton.Visibility = Visibility.Collapsed;
+			Application.Current.Shutdown();
+		}
+		catch (Exception ex)
+		{
+			_status.Text = "Could not authorize the verified arcDPS update: " + ex.Message;
+		}
 	}
 
 	private void CheckFiles()

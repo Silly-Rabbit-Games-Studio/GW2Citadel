@@ -14,6 +14,7 @@ using System.Windows.Shapes;
 using GW2Citadel.Core;
 using GW2Citadel.Map;
 using GW2Citadel.Statistics;
+using GW2Citadel.Updates;
 
 namespace GW2Citadel;
 
@@ -29,11 +30,15 @@ public class OverlayWindow : Window, IComponentConnector
 
 	private readonly OwnedStatisticsProvider _statisticsProvider;
 
+	private readonly UpdateNotificationMonitor _updateNotifications;
+
 	private readonly CancellationTokenSource _shutdown = new CancellationTokenSource();
 
 	private MapOverlayWindow _map;
 
 	private StatisticsWindow _statistics;
+
+	private UpdateStatusWindow _updateStatus = null!;
 
 	private CitadelSettings _settings = new CitadelSettings();
 
@@ -45,12 +50,16 @@ public class OverlayWindow : Window, IComponentConnector
 
 	private bool _contentLoaded;
 
-	private Window[] Panels => new Window[2] { _map, _statistics };
+	private Window[] Panels => new Window[3] { _map, _statistics, _updateStatus };
 
-	public OverlayWindow(OwnedStatisticsProvider statisticsProvider)
+	public OverlayWindow(
+		OwnedStatisticsProvider statisticsProvider,
+		UpdateNotificationMonitor updateNotifications)
 	{
 		ArgumentNullException.ThrowIfNull(statisticsProvider);
+		ArgumentNullException.ThrowIfNull(updateNotifications);
 		_statisticsProvider = statisticsProvider;
+		_updateNotifications = updateNotifications;
 		InitializeComponent();
 		base.Loaded += OnLoaded;
 		base.Closing += OnClosing;
@@ -60,6 +69,9 @@ public class OverlayWindow : Window, IComponentConnector
 	{
 		_settings = SettingsStore.LoadOrCreate();
 		_map = new MapOverlayWindow(24.0, 100.0, _settings.VisibleMarkers);
+		_updateStatus = new UpdateStatusWindow(_updateNotifications);
+		_updateStatus.AttachBelow(_map);
+		_updateStatus.Show();
 		_statistics = new StatisticsWindow(_statisticsProvider, 340.0, 100.0, _settings.ColumnDetail);
 		_statistics.Select(StatisticsTab.Combat);
 		_statistics.Show();
@@ -290,7 +302,7 @@ public class OverlayWindow : Window, IComponentConnector
 
 	private void OpenSetup(object sender, RoutedEventArgs e)
 	{
-		SetupWindow setupWindow = new SetupWindow();
+		SetupWindow setupWindow = new SetupWindow(_updateNotifications);
 		setupWindow.Owner = this;
 		setupWindow.Left = base.Left + 80.0;
 		setupWindow.Top = base.Top + 55.0;

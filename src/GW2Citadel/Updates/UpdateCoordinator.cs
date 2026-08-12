@@ -238,6 +238,7 @@ public sealed class UpdateApplicationLifetime
             "GW2Citadel",
             "Updater");
         string compatibilityStatePath = Path.Combine(updaterRoot, "compatibility.json");
+        string pendingPlanPath = Path.Combine(updaterRoot, "pending-update.json");
         var compatibilityGate = new StartupCompatibilityGate(compatibilityStatePath);
         var runner = new PowerShellUpdateCheckRunner(
             baseDirectory,
@@ -247,7 +248,9 @@ public sealed class UpdateApplicationLifetime
         var cadence = new FixedUpdateCadence(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(20));
         return new UpdateApplicationLifetime(
             new UpdateCoordinator(runner, cadence),
-            new PowerShellPendingInstallerLauncher(baseDirectory, Environment.ProcessId, version),
+            new ConfirmationGatedPendingInstallerLauncher(
+                new PowerShellPendingInstallerLauncher(baseDirectory, Environment.ProcessId, version),
+                new OfficialArcDpsConfirmation(pendingPlanPath)),
             new PowerShellUpdateStartupRecovery(baseDirectory, updaterRoot),
             new FileAppInstallMutex(Path.Combine(updaterRoot, "app-install.lock")),
             () => compatibilityGate.Current);
