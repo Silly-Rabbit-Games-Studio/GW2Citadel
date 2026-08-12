@@ -6,10 +6,10 @@ Official project: [gameforgecollective/GW2Citadel](https://github.com/gameforgec
 
 ## Current preview
 
-**0.2.0-preview.13** is an active-development Windows preview, not a final release. Its owned combat-data path requires exactly:
+**0.2.5** is an active-development Windows preview, not a final release. Its owned combat-data path requires exactly:
 
-1. **Official arcDPS** — `d3d11.dll`, obtained separately from deltaConnected.
-2. **GW2Citadel Extension** — `arcdps_gw2citadel.dll`, original GW2Citadel code included in the preview ZIP.
+1. **Official arcDPS** - `d3d11.dll`, obtained separately from deltaConnected.
+2. **GW2Citadel Extension** - `arcdps_gw2citadel.dll`, original GW2Citadel code included in the preview ZIP.
 
 The ZIP does not contain official arcDPS or borrowed bridge, healing, boon-table, or Extras binaries. Specifically, it excludes `d3d11.dll`, `arcdps_bridge.dll`, `arcdps_healing_stats.dll`, `d3d9_arcdps_table.dll`, and `arcdps_unofficial_extras.dll`.
 
@@ -61,7 +61,7 @@ The map and visible-marker features are still being developed and calibrated. So
 
 **VISIBLE GW2 MARKERS** is off until enabled. It processes only a cropped Guild Wars 2 minimap locally and mirrors supported icons already visible in that crop. It cannot reveal a private or hidden location. Balanced mode samples at 5 FPS; rotating and north-up minimaps use approximate alignment and are labeled **VISIBLE / APPROXIMATE**.
 
-Capture and marker presentation pause or clear on minimize, game exit, map change, stale frames, low confidence, unrelated foreground applications, or an invalid minimap crop. Normal operation does not store frames. A diagnostic image requires separate confirmation, names the exact destination, and captures only one minimap crop—not chat, the account name, API keys, webhooks, or the rest of the screen. Frames, positions, account data, API data, and combat/provider data stay on the PC.
+Capture and marker presentation pause or clear on minimize, game exit, map change, stale frames, low confidence, unrelated foreground applications, or an invalid minimap crop. Normal operation does not store frames. A diagnostic image requires separate confirmation, names the exact destination, and captures only one minimap crop-not chat, the account name, API keys, webhooks, or the rest of the screen. Frames, positions, account data, API data, and combat/provider data stay on the PC.
 
 Screen capture, overlays, and add-ons may be affected by future ArenaNet policy or client changes. GW2Citadel is not endorsed by ArenaNet; stop using a preview feature if current ArenaNet guidance disallows it.
 
@@ -127,3 +127,4 @@ Use the official [Issues page](https://github.com/gameforgecollective/GW2Citadel
 ## Credits and licenses
 
 GW2Citadel is independent and is not affiliated with or endorsed by ArenaNet or NCSOFT. Guild Wars 2 and related names and artwork belong to their respective owners. Third-party components remain subject to their original licenses; see `THIRD_PARTY_NOTICES.md`.
+

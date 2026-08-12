@@ -1,6 +1,6 @@
 # Patcher 2 owned-extension preview release gate
 
-Artifact target: `GW2Citadel-Patcher2-v0.2.0-preview.13-win-x64.zip`
+Artifact target: `GW2Citadel-Patcher2-v0.2.5-win-x64.zip`
 
 This checklist records the evidence available for the two-provider preview. `Official arcDPS` and `GW2Citadel Extension` are the only required providers for the owned combat-data path. ArcDPS Healing Stats may remain separately installed as an optional legacy provider; it is not packaged, migrated, or a healing source owned by GW2Citadel. A `NOT TESTED` live gate blocks a final release, but the artifact may be shared as a clearly disclosed testing preview.
 
@@ -24,3 +24,4 @@ This checklist records the evidence available for the two-provider preview. `Off
 ## Final-release decision
 
 **BLOCKED.** The signed compatibility manifest is unpublished and uses synthetic GW2 build `170001` evidence. Live Guild Wars 2, provider-event, optional legacy-healing, visual, shutdown, migration, and diagnostic gates remain unavailable. Do not publish this artifact or relabel it as a final release.
+

@@ -1176,7 +1176,7 @@ Describe 'Patcher 2 compatibility state and owned manifest' {
             throw 'simulated manifest failure'
         }
 
-        { Invoke-GW2CitadelProductionUpdateCheck -CurrentVersion '0.2.0-preview.13' -ManifestPath 'fixture' -SignaturePath 'fixture.sig' -PublicKeyPath 'fixture.cer' -UpdaterRoot (Join-Path $TestDrive 'pre-network-updater') -GameBuild '170001' -OfficialGameBuild '170001' -CompatibilityStatePath $statePath } | Should Throw
+        { Invoke-GW2CitadelProductionUpdateCheck -CurrentVersion '0.2.5' -ManifestPath 'fixture' -SignaturePath 'fixture.sig' -PublicKeyPath 'fixture.cer' -UpdaterRoot (Join-Path $TestDrive 'pre-network-updater') -GameBuild '170001' -OfficialGameBuild '170001' -CompatibilityStatePath $statePath } | Should Throw
 
         $afterFailure = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
         @($afterFailure.PSObject.Properties.Name | Where-Object { $_ -in @('gw2Build', 'officialArcDps', 'extension', 'companionProtocol', 'mumbleLink', 'apiCache', 'recognitionData', 'reportSchema') }).Count | Should Be 8
@@ -1192,7 +1192,7 @@ Describe 'Patcher 2 compatibility state and owned manifest' {
         $stale | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $statePath -Encoding UTF8
         Mock Get-GW2CitadelVerifiedManifest { throw 'simulated manifest failure' }
 
-        { Invoke-GW2CitadelProductionUpdateCheck -CurrentVersion '0.2.0-preview.13' -ManifestPath 'fixture' -SignaturePath 'fixture.sig' -PublicKeyPath 'fixture.cer' -UpdaterRoot (Join-Path $TestDrive 'corrupt-provider-updater') -GameBuild '170001' -OfficialGameBuild '170001' -CompatibilityStatePath $statePath } | Should Throw
+        { Invoke-GW2CitadelProductionUpdateCheck -CurrentVersion '0.2.5' -ManifestPath 'fixture' -SignaturePath 'fixture.sig' -PublicKeyPath 'fixture.cer' -UpdaterRoot (Join-Path $TestDrive 'corrupt-provider-updater') -GameBuild '170001' -OfficialGameBuild '170001' -CompatibilityStatePath $statePath } | Should Throw
 
         $afterFailure = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
         $afterFailure.gw2Build.observedVersion | Should Be '170001'
@@ -3010,3 +3010,4 @@ Describe 'Patcher 2 owned-extension compatibility file gate' {
         ($script:GW2CitadelSupersededProviderConfigurations -ccontains 'arcdps_healing_stats.ini') | Should Be $false
     }
 }
+

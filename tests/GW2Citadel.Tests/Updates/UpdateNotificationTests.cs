@@ -189,7 +189,7 @@ public sealed class UpdateNotificationTests : IDisposable
             """);
         var confirmation = new OfficialArcDpsConfirmation(planPath);
         confirmation.Authorize();
-        var launcher = new PowerShellPendingInstallerLauncher(_root, Environment.ProcessId, "0.2.0-preview.13");
+        var launcher = new PowerShellPendingInstallerLauncher(_root, Environment.ProcessId, "0.2.5");
 
         launcher.Launch(confirmation);
 
@@ -322,7 +322,7 @@ public sealed class UpdateNotificationTests : IDisposable
         return new CompatibilityDecision(
             Compatible("170001", "170001"),
             Compatible("20260811", "20260811"),
-            Compatible("0.2.0-preview.13", "0.2.0-preview.13"),
+            Compatible("0.2.5", "0.2.5"),
             Compatible("2", "2"),
             Compatible("1", "1"),
             Compatible("1", "1"),
@@ -345,3 +345,4 @@ public sealed class UpdateNotificationTests : IDisposable
         }
     }
 }
+

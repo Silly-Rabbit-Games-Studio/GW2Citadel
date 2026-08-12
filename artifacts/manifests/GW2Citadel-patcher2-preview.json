@@ -7,15 +7,15 @@
                   },
     "repositoryOrigin":  "https://github.com/gameforgecollective/GW2Citadel",
     "channel":  "patcher2-preview",
-    "version":  "0.2.0-preview.13-patcher2-fixture",
+    "version":  "0.2.5-patcher2-fixture",
     "published":  false,
     "dataClassification":  "non-production local-build preview fixture",
     "compatibilityData":  "non-production synthetic GW2 build 170001 fixture; not live release evidence",
     "ownedAssets":  [
                         {
                             "name":  "GW2Citadel.exe",
-                            "downloadUrl":  "https://github.com/gameforgecollective/GW2Citadel/releases/download/v0.2.0-preview.13-patcher2-fixture/GW2Citadel.exe",
-                            "sha256":  "144F77A07F47F08DE3D413558AB9F4C7A6F90E8AFDBF9EF5437E7DA44F76064B",
+                            "downloadUrl":  "https://github.com/gameforgecollective/GW2Citadel/releases/download/v0.2.5-patcher2-fixture/GW2Citadel.exe",
+                            "sha256":  "F45CDF93A9627BD32552194DC5626761A1D5DA2D1DAC1C6C4B26CE2B3E21A205",
                             "size":  156160,
                             "target":  "install\\GW2Citadel.exe",
                             "compatibleGw2Build":  {
@@ -25,7 +25,7 @@
                         },
                         {
                             "name":  "arcdps_gw2citadel.dll",
-                            "downloadUrl":  "https://github.com/gameforgecollective/GW2Citadel/releases/download/v0.2.0-preview.13-patcher2-fixture/arcdps_gw2citadel.dll",
+                            "downloadUrl":  "https://github.com/gameforgecollective/GW2Citadel/releases/download/v0.2.5-patcher2-fixture/arcdps_gw2citadel.dll",
                             "sha256":  "112607AA9AA76E9E3EF1E914318195626E0AF4CF5347C3ADABFE11C696FCCF4D",
                             "size":  74752,
                             "target":  "game\\arcdps_gw2citadel.dll",

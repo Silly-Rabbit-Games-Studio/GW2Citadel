@@ -7,7 +7,7 @@
                   },
     "repositoryOrigin":  "https://github.com/gameforgecollective/GW2Citadel",
     "updateFeedUrl":  "https://github.com/gameforgecollective/GW2Citadel/releases/latest/download/GW2Citadel-visible-marker-preview.json",
-    "installedVersion":  "0.2.0-preview.13",
+    "installedVersion":  "0.2.5",
     "channel":  "preview",
     "published":  false,
     "schedule":  {
@@ -16,14 +16,14 @@
                      "singleFlight":  true
                  },
     "release":  {
-                    "version":  "0.2.0-preview.13",
-                    "downloadUrl":  "https://github.com/gameforgecollective/GW2Citadel/releases/download/v0.2.0-preview.13/GW2Citadel-Visible-Marker-Mirror-v0.2.0-preview.13-win-x64.zip",
+                    "version":  "0.2.5",
+                    "downloadUrl":  "https://github.com/gameforgecollective/GW2Citadel/releases/download/v0.2.5/GW2Citadel-Visible-Marker-Mirror-v0.2.5-win-x64.zip",
                     "artifacts":  [
                                       {
-                                          "name":  "GW2Citadel-Visible-Marker-Mirror-v0.2.0-preview.13-win-x64.zip",
+                                          "name":  "GW2Citadel-Visible-Marker-Mirror-v0.2.5-win-x64.zip",
                                           "kind":  "windows-preview-zip",
-                                          "localPath":  "artifacts/preview/GW2Citadel-Visible-Marker-Mirror-v0.2.0-preview.13-win-x64.zip",
-                                          "sha256":  "D24C0564F4251F4126E5C357E08F45994B49D8A5327FA461659831D952006088"
+                                          "localPath":  "artifacts/preview/GW2Citadel-Visible-Marker-Mirror-v0.2.5-win-x64.zip",
+                                          "sha256":  "6BB752752B9B45CED876B200612667CC15A875751A15ED5F4C48AA82C0BF0DEB"
                                       }
                                   ]
                 },

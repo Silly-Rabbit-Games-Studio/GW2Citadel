@@ -178,7 +178,7 @@ public sealed class UpdateCoordinatorTests
             "test");
         try
         {
-            var runner = new PowerShellUpdateCheckRunner(root, "0.2.0-preview.13", statePath);
+            var runner = new PowerShellUpdateCheckRunner(root, "0.2.5", statePath);
 
             await runner.RunCheckAsync(CancellationToken.None);
 
@@ -216,7 +216,7 @@ public sealed class UpdateCoordinatorTests
         try
         {
             var gate = new StartupCompatibilityGate(statePath);
-            var runner = new PowerShellUpdateCheckRunner(root, "0.2.0-preview.13", statePath, gate);
+            var runner = new PowerShellUpdateCheckRunner(root, "0.2.5", statePath, gate);
 
             Task run = runner.RunCheckAsync(CancellationToken.None);
             while (!File.Exists(startedPath))
@@ -260,7 +260,7 @@ public sealed class UpdateCoordinatorTests
             try
             {
                 var gate = new StartupCompatibilityGate(statePath);
-                var runner = new PowerShellUpdateCheckRunner(root, "0.2.0-preview.13", statePath, gate);
+                var runner = new PowerShellUpdateCheckRunner(root, "0.2.5", statePath, gate);
 
                 if (helperExists)
                     await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunCheckAsync(CancellationToken.None));
@@ -305,7 +305,7 @@ public sealed class UpdateCoordinatorTests
                 $"param([switch]$RunProductionUpdateCheck,[string]$CurrentVersion,[string]$InstallRoot,[string]$PublicKeyPath,[string]$CompatibilityStatePath) " +
                 $"Copy-Item -LiteralPath '{Escape(compatibleFixture)}' -Destination $CompatibilityStatePath -Force");
             var gate = new StartupCompatibilityGate(statePath);
-            var runner = new PowerShellUpdateCheckRunner(root, "0.2.0-preview.13", statePath, gate);
+            var runner = new PowerShellUpdateCheckRunner(root, "0.2.5", statePath, gate);
             await runner.RunCheckAsync(CancellationToken.None);
             Assert.True(gate.Current.CanRunCombat);
 
@@ -383,7 +383,7 @@ public sealed class UpdateCoordinatorTests
         return new CompatibilityDecision(
             Compatible(gameBuild, gameBuild),
             Compatible("2026-08-11", "2026-08-11"),
-            Compatible("0.2.0-preview.13", "0.2.0-preview.13"),
+            Compatible("0.2.5", "0.2.5"),
             Compatible("2", "2"),
             Compatible("1", "1"),
             Compatible("1", "1"),
@@ -476,3 +476,4 @@ public sealed class UpdateCoordinatorTests
         public void Release() => events.Add("release");
     }
 }
+

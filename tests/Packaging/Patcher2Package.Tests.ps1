@@ -27,7 +27,7 @@ Describe 'Patcher 2 preview package' {
         New-Item -ItemType Directory -Path $outside | Out-Null
         New-Item -ItemType Junction -Path $linked -Target $outside | Out-Null
 
-        { & $builderPath -OutputRoot $linked -Version '0.2.0-preview.13' } | Should Throw
+        { & $builderPath -OutputRoot $linked -Version '0.2.5' } | Should Throw
     }
 
     It 'starts and normally closes from a clean extraction with exit code zero' {
@@ -121,3 +121,4 @@ Describe 'Patcher 2 preview package' {
         }
     }
 }
+

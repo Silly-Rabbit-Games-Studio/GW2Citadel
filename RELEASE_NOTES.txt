@@ -1,4 +1,4 @@
-GW2Citadel v0.2.0-preview.13 - Patcher 2 Owned Extension Testing Preview
+GW2Citadel v0.2.5 - Patcher 2 Owned Extension Testing Preview
 
 - Replaces the required legacy bridge/boon-table/Extras path with one original x64 arcdps_gw2citadel.dll.
 - Requires exactly two providers for the owned combat-data path: official arcDPS, installed separately, and the GW2Citadel Extension included in the preview ZIP.
@@ -41,3 +41,4 @@ GW2Citadel v0.1.54.2 - Exit Crash Hotfix
 - Includes the auditable source patch, upstream attribution, and MIT license.
 
 Close Guild Wars 2 before running GW2Citadel-ExitCrash-Fixer.ps1.
+

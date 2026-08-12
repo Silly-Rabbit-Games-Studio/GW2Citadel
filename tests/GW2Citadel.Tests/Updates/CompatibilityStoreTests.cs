@@ -196,7 +196,7 @@ public sealed class CompatibilityStoreTests
         return new CompatibilityDecision(
             Compatible("170001", "170001"),
             Compatible("2026-08-11", "2026-08-11"),
-            Compatible("0.2.0-preview.13", "0.2.0-preview.13"),
+            Compatible("0.2.5", "0.2.5"),
             Compatible("2", "2"),
             Compatible("1", "1"),
             Compatible("1", "1"),
@@ -204,3 +204,4 @@ public sealed class CompatibilityStoreTests
             Compatible("1", "1"));
     }
 }
+
