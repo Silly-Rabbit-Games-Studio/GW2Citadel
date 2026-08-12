@@ -28,6 +28,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/extension.cpp")
     add_library(arcdps_gw2citadel SHARED src/extension.cpp src/event_converter.cpp src/pipe_server.cpp)
     target_compile_features(arcdps_gw2citadel PRIVATE cxx_std_20)
     target_include_directories(arcdps_gw2citadel PUBLIC include)
+    if(MSVC)
+        target_compile_options(arcdps_gw2citadel PRIVATE /Brepro)
+        target_link_options(arcdps_gw2citadel PRIVATE /Brepro)
+    endif()
     set_target_properties(arcdps_gw2citadel PROPERTIES
         OUTPUT_NAME "arcdps_gw2citadel"
         CXX_EXTENSIONS OFF)

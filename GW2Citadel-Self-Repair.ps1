@@ -31,7 +31,9 @@ $ErrorActionPreference = 'Stop'
 $script:GW2CitadelScriptRoot = [IO.Path]::GetDirectoryName($MyInvocation.MyCommand.Path)
 if (-not [string]::IsNullOrWhiteSpace($ManifestPath) -and [string]::IsNullOrWhiteSpace($SignaturePath)) { $SignaturePath = "$ManifestPath.sig" }
 if ([string]::IsNullOrWhiteSpace($PublicKeyPath)) {
-    $PublicKeyPath = Join-Path $script:GW2CitadelScriptRoot 'trust\visible-marker-preview-signing-public.cer'
+    $patcher2PublicKey = Join-Path $script:GW2CitadelScriptRoot 'trust\patcher2-signing-public.cer'
+    $legacyPreviewPublicKey = Join-Path $script:GW2CitadelScriptRoot 'trust\visible-marker-preview-signing-public.cer'
+    $PublicKeyPath = if (Test-Path -LiteralPath $patcher2PublicKey -PathType Leaf) { $patcher2PublicKey } else { $legacyPreviewPublicKey }
 }
 if ([string]::IsNullOrWhiteSpace($InstallRoot)) { $InstallRoot = $script:GW2CitadelScriptRoot }
 $script:GW2CitadelRepositoryOrigin = 'https://github.com/gameforgecollective/GW2Citadel'
@@ -76,6 +78,12 @@ $script:ProviderBinaryPolicies = @{
     healing = @{ MaximumBytes = 33554432; RequiredExports = @('get_init_addr') }
     boon = @{ MaximumBytes = 33554432; RequiredExports = @('get_init_addr') }
     extras = @{ MaximumBytes = 33554432; RequiredExports = @('get_init_addr') }
+}
+
+function Get-GW2CitadelBundledPublicKeyPath {
+    $patcher2 = Join-Path $script:GW2CitadelScriptRoot 'trust\patcher2-signing-public.cer'
+    if (Test-Path -LiteralPath $patcher2 -PathType Leaf) { return $patcher2 }
+    Join-Path $script:GW2CitadelScriptRoot 'trust\visible-marker-preview-signing-public.cer'
 }
 
 function Get-GW2CitadelUpdaterRoot {
@@ -2221,7 +2229,7 @@ function Invoke-Patcher2Migration {
         [string]$UpdaterRoot = (Get-GW2CitadelUpdaterRoot),
         [string]$ManifestPath,
         [string]$SignaturePath,
-        [string]$PublicKeyPath = (Join-Path $script:GW2CitadelScriptRoot 'trust\visible-marker-preview-signing-public.cer'),
+        [string]$PublicKeyPath = (Get-GW2CitadelBundledPublicKeyPath),
         [string]$GameBuild,
         [string]$StagedExtensionPath,
         [string]$CompatibilityStatePath,
@@ -3448,7 +3456,7 @@ function Recover-GW2CitadelIncompleteTransaction {
         [string]$InstallRoot,
         [string]$DataRoot,
         [string]$UpdaterRoot,
-        [string]$PublicKeyPath = (Join-Path $script:GW2CitadelScriptRoot 'trust\visible-marker-preview-signing-public.cer'),
+        [string]$PublicKeyPath = (Get-GW2CitadelBundledPublicKeyPath),
         [string[]]$AuthorizedTargets,
         [string[]]$RunningProcessNames = (Get-GW2CitadelRunningProcessNames),
         [scriptblock]$ProcessIdentityAction
@@ -3736,7 +3744,7 @@ function Install-GW2CitadelPendingUpdate {
         [Parameter(Mandatory = $true)][string]$InstallRoot,
         [string]$BackupRoot,
         [string]$DataRoot = (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'GW2Citadel'),
-        [string]$PublicKeyPath = (Join-Path $script:GW2CitadelScriptRoot 'trust\visible-marker-preview-signing-public.cer'),
+        [string]$PublicKeyPath = (Get-GW2CitadelBundledPublicKeyPath),
         [string]$ArcDpsConsentPipeName,
         [int]$WaitForProcessId = 0,
         [string[]]$RunningProcessNames,

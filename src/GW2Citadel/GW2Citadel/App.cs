@@ -16,7 +16,11 @@ public class App : Application
 	protected override void OnStartup(StartupEventArgs e)
 	{
 		base.OnStartup(e);
-		_updates = UpdateApplicationLifetime.CreateDefault();
+		bool packageSmoke = Array.Exists(e.Args, argument =>
+			string.Equals(argument, "--package-smoke-test", StringComparison.Ordinal));
+		_updates = packageSmoke
+			? UpdateApplicationLifetime.CreatePackageSmoke()
+			: UpdateApplicationLifetime.CreateDefault();
 		if (!_updates.Start())
 		{
 			_updates = null;

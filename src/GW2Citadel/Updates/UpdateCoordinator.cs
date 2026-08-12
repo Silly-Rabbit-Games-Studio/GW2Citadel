@@ -264,6 +264,27 @@ public sealed class UpdateApplicationLifetime
             () => compatibilityGate.Current,
             confirmation);
     }
+
+    public static UpdateApplicationLifetime CreatePackageSmoke() =>
+        new(
+            NoOpUpdateCoordinator.Instance,
+            NoOpPendingInstallerLauncher.Instance,
+            NoUpdateStartupRecovery.Instance,
+            NoAppInstallMutex.Instance,
+            () => CompatibilityDecision.ForUnknownBuild(0));
+}
+
+internal sealed class NoOpUpdateCoordinator : IUpdateCoordinator
+{
+    public static NoOpUpdateCoordinator Instance { get; } = new();
+    public void Start() { }
+    public Task StopAsync() => Task.CompletedTask;
+}
+
+internal sealed class NoOpPendingInstallerLauncher : IPendingInstallerLauncher
+{
+    public static NoOpPendingInstallerLauncher Instance { get; } = new();
+    public void Launch() { }
 }
 
 internal sealed class NoUpdateStartupRecovery : IUpdateStartupRecovery
@@ -410,7 +431,7 @@ public sealed class PowerShellUpdateCheckRunner : IUpdateCheckRunner
     {
         _compatibilityGate?.BeginCheck();
         string script = Path.Combine(_baseDirectory, "GW2Citadel-Self-Repair.ps1");
-        string publicKey = Path.Combine(_baseDirectory, "trust", "visible-marker-preview-signing-public.cer");
+        string publicKey = Path.Combine(_baseDirectory, "trust", "patcher2-signing-public.cer");
         if (!File.Exists(script) || !File.Exists(publicKey))
         {
             _compatibilityGate?.FailCheck();

@@ -1,34 +1,44 @@
 GW2Citadel Security and Distribution Notes
 
-Official origin
----------------
-Only use https://github.com/gameforgecollective/GW2Citadel over standard HTTPS port 443. The visible-marker preview manifest rejects replacement hosts, paths, schemes, and nonstandard ports and requires a 64-character SHA-256 for every release artifact. Before any URL, version, or artifact hash is trusted, its detached ECDSA P-256/SHA-256 signature must validate against the bundled preview public certificate and pinned certificate hash. The private release key is not distributed.
+Official origin and preview status
+----------------------------------
+Only use https://github.com/gameforgecollective/GW2Citadel over standard HTTPS port 443. The Task 9 Patcher 2 artifact is a testing preview, not a final release. Its locally signed owned manifest is unpublished and contains synthetic compatibility evidence; live release gates remain incomplete.
 
-This signature provides preview-publisher manifest authentication only. It is separate from Windows Authenticode. The application and ZIP are not Authenticode-signed, so Windows or antivirus reputation warnings remain possible.
+The preview ZIP contains GW2Citadel's companion and owned arcdps_gw2citadel.dll. It does not contain official d3d11.dll or borrowed arcdps_bridge.dll, arcdps_healing_stats.dll, d3d9_arcdps_table.dll, or arcdps_unofficial_extras.dll. Official arcDPS must be obtained separately from deltaConnected.
 
-Local capture and privacy
--------------------------
-Visible Marker Mirror is opt-in and processes a cropped Guild Wars 2 minimap locally. Normal operation does not save or upload gameplay frames. No marker positions, API keys, account information, combat/provider data, or browser data leave the PC. A diagnostic image is written only after separate confirmation, only to the exact path shown, and contains one cropped minimap frame rather than the full screen.
+Manifest trust
+--------------
+Before any owned-file URL, version, SHA-256, size, target, or compatible GW2 build is trusted, Patcher 2 validates a detached ECDSA P-256/SHA-256 signature with trust\patcher2-signing-public.cer and its pinned certificate hash. The private key is not distributed. The manifest permits exactly GW2Citadel.exe and arcdps_gw2citadel.dll as owned assets; d3d11.dll is explicitly separate and always requires user confirmation.
+
+The manifest signature authenticates publisher metadata only. It is separate from Windows Authenticode. The application and ZIP are not Authenticode-signed, so reputation warnings remain possible.
+
+Callback and transport boundary
+-------------------------------
+The owned extension consumes documented arcDPS extension callbacks only. It does not scan memory, install private hooks, automate input, modify packets, or patch ArenaNet binaries. Events travel over a bounded protocol-version-2 named pipe restricted to the current Windows user and SYSTEM. The callback path is bounded and non-blocking; excess work is dropped and counted rather than blocking the game thread.
+
+ArenaNet account names, API keys, Discord webhooks, credentials, and diagnostic secrets are excluded from the transport. Character names may cross the current-user-only pipe for local statistics. Diagnostics are anonymized by default.
 
 Update and installation boundary
 --------------------------------
-The WPF application owns the updater coordinator. It checks immediately at startup and anchors later check start times to an exact 20-minute cadence; a single-flight gate skips overlaps, and the coordinator stops with GW2Citadel. A newer package may enter private local staging only after signature, fixed-origin, and SHA-256 validation. Network, signature, manifest, or hash failure leaves the current installation untouched. Staging is not installation.
+Owned updates require a fixed GitHub release origin, valid manifest signature, exact SHA-256, exact size, exact target, and compatible GW2 build. Network, signature, manifest, hash, size, process, path, or compatibility failure leaves the installation unchanged. Staging is not installation.
 
-No DLL or application file is replaced while the Guild Wars 2 launcher, Guild Wars 2, or GW2Citadel is active. After GW2Citadel closes, a separate helper may process an already verified pending plan only after the closed-process gate passes. The pending plan retains a signed-manifest snapshot; the helper re-verifies its detached signature and reauthorizes package/provider hashes, version direction, all eight component names, target scopes, and relative paths. It rejects unsigned or injected plans, downgrades, path traversal, and reparse-point/junction escapes. A single outer journal encloses both application and provider installers. If any later provider, validation, or verified-state write fails, all application/provider targets are restored and the pending plan remains retryable; the plan is deleted only after complete success. Application and provider installation creates recoverable backups, verifies staged and installed file hashes, and repairs only disposable marker-cache data when its schema is incompatible.
+No add-on or application file is replaced while Guild Wars 2, GW2Citadel, or a relevant launcher/child process is active. Transactions use a durable write-ahead journal, same-volume atomic moves, recoverable backups, installed-file revalidation, and complete rollback on failure. Changed, unsigned, replayed, injected, downgraded, traversal, junction, and reparse-point inputs fail closed.
 
-ArenaNet-owned files are read-only. GW2Citadel never writes Gw2-64.exe, Gw2.exe, .dat files, or ArenaNet package files. Only the official Guild Wars 2 launcher updates the game. A detected game-build change pauses add-on installation until launcher/game processes are closed and the full compatibility set validates.
+Official arcDPS remains outside owned assets. Its official version/MD5 metadata may detect a change, but MD5 never authorizes installation. A complete download is SHA-256 hashed without execution. Replacement requires published compatibility evidence plus the visible Install verified arcDPS update confirmation bound to the exact pending plan and live app/helper process identities.
 
-arcDPS and provider compatibility
----------------------------------
-The updater may read deltaConnected's official d3d11.dll.version and MD5 metadata to detect change, but MD5 never authorizes installation. Downloaded content is not executed during verification. Version, MD5, SHA-256, and observation status enter durable private state only after a complete official DLL download is SHA-256 hashed; failed verification leaves prior state unchanged. Unchanged pending metadata skips repeat DLL downloads. An existing staged directory is reusable only when it contains exactly eight expected files and every SHA-256 still matches. One manifest entry must supply exact SHA-256 values for all eight coordinated components before any set is staged: arcDPS, arcdps_bridge, the healing provider, the boon provider, Extras, the Citadel client, recognition data, and marker-cache schema.
+Unknown GW2 builds pause combat while map, API, MumbleLink, settings, and saved-report features remain available. ArenaNet-owned Gw2-64.exe, Gw2.exe, .dat files, and package files are read-only to GW2Citadel; only the official launcher updates the game.
 
-The retained bridge repair is arcdps_bridge v1.0.4 with SHA-256 FEEF82565BCA5F0ED72B3CB7C997C9D3BF70F8522E1BA4A6450A9E3B55BC2BA4. No other provider download or hash is approved in this preview manifest. Unlisted builds remain Compatibility Pending instead of being installed.
+Migration and rollback
+----------------------
+Simplify installation detects only the exact superseded provider filenames. It previews, backs up, validates, disables, and can restore them without moving or replacing d3d11.dll. A failure before commit restores the complete prior provider layout. No legacy provider is deleted by the migration.
 
-Self-repair and removal
------------------------
-GW2Citadel-Self-Repair.ps1 supports a read-only -CheckOnly mode, verified bridge repair, timestamped backup, and -Restore. Close the launcher, game, and GW2Citadel before repair or restore.
+Local capture and privacy
+-------------------------
+Visible Marker Mirror is opt-in and processes a cropped Guild Wars 2 minimap locally. Normal operation does not save or upload gameplay frames, recognized positions, API/account data, provider data, or browser data. A diagnostic image requires separate confirmation, writes only to the exact displayed path, and contains one minimap crop rather than the full screen.
 
-Disable capture with the VISIBLE GW2 MARKERS switch. To remove local updater state, delete %LOCALAPPDATA%\GW2Citadel\Updater and the disposable %LOCALAPPDATA%\GW2Citadel\marker-cache after closing the applications. Never remove Guild Wars 2 files as part of GW2Citadel uninstall.
+Removal
+-------
+Close the launcher, Guild Wars 2, and GW2Citadel before removal. Delete the extracted preview folder. Delete %LOCALAPPDATA%\GW2Citadel\Updater and disposable %LOCALAPPDATA%\GW2Citadel\marker-cache only if staged assets, recovery backups, and caches should also be removed. Never remove Guild Wars 2 or ArenaNet files as part of GW2Citadel uninstall.
 
 Risk notice
 -----------

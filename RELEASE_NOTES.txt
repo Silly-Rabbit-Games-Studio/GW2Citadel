@@ -1,3 +1,17 @@
+GW2Citadel v0.2.0-preview.13 - Patcher 2 Owned Extension Testing Preview
+
+- Replaces the required legacy bridge/healing/boon/Extras set with one original x64 arcdps_gw2citadel.dll.
+- Requires exactly two providers: official arcDPS, installed separately, and the GW2Citadel Extension included in the preview ZIP.
+- Uses documented arcDPS extension callbacks and a bounded current-user protocol-v2 named pipe.
+- Routes combat, healing, boons, NPCs, siege, context, and Real Time records through one shared encounter state.
+- Adds fail-closed per-component GW2 build compatibility decisions while keeping map, API, MumbleLink, settings, and saved reports available.
+- Adds a previewed transactional legacy-provider migration with exact filenames, backups, validation, recovery, and rollback; official d3d11.dll is never migrated.
+- Adds signed owned-file manifests, exact SHA-256/size/target checks, fixed GitHub origin, and explicit confirmation for official arcDPS updates.
+- Packages through an explicit allowlist with a complete SHA256.txt inventory and excludes every borrowed provider DLL.
+- Keeps World Restructuring team matching, legacy home-world display, and the information panel below the map.
+
+Release gate: this local artifact is not published and is not a final release. Its signed compatibility fixture uses synthetic GW2 build 170001 evidence. Live clean-install/migration, Guild Wars 2 startup, combat/healing/boon, minimize/restore, map-change, game-exit, and diagnostics gates remain NOT TESTED.
+
 GW2Citadel v0.2.0-preview.10 - Statistics Header Readability Fix
 
 - Changes all statistics column headers from low-contrast grey text to solid black lettering.

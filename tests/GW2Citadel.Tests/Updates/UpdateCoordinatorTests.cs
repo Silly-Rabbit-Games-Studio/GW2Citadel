@@ -59,6 +59,17 @@ public sealed class UpdateCoordinatorTests
     }
 
     [Fact]
+    public async Task PackageSmokeLifetimeUsesNoProductionUpdaterOrInstallerState()
+    {
+        UpdateApplicationLifetime lifetime = UpdateApplicationLifetime.CreatePackageSmoke();
+
+        Assert.True(lifetime.Start());
+        Assert.Null(lifetime.OfficialArcDpsConfirmation);
+        Assert.False(lifetime.CompatibilitySource().CanRunCombat);
+        await lifetime.StopAndLaunchInstallerAsync();
+    }
+
+    [Fact]
     public async Task ApplicationLifetimeRecoversThenOwnsCrossProcessLeaseUntilInstallerLaunch()
     {
         var events = new List<string>();
@@ -129,7 +140,7 @@ public sealed class UpdateCoordinatorTests
             Path.Combine(root, "GW2Citadel-Self-Repair.ps1"),
             $"param([switch]$RunProductionUpdateCheck,[string]$CurrentVersion,[string]$InstallRoot,[string]$PublicKeyPath) [IO.File]::WriteAllText('{escapedPidPath}', [string]$PID); Start-Sleep -Seconds 60");
         await File.WriteAllTextAsync(
-            Path.Combine(root, "trust", "visible-marker-preview-signing-public.cer"),
+            Path.Combine(root, "trust", "patcher2-signing-public.cer"),
             "test");
         try
         {
@@ -163,7 +174,7 @@ public sealed class UpdateCoordinatorTests
             Path.Combine(root, "GW2Citadel-Self-Repair.ps1"),
             $"param([switch]$RunProductionUpdateCheck,[string]$CurrentVersion,[string]$InstallRoot,[string]$PublicKeyPath,[string]$CompatibilityStatePath) [IO.File]::WriteAllText('{escapedObservedPath}', $CompatibilityStatePath)");
         await File.WriteAllTextAsync(
-            Path.Combine(root, "trust", "visible-marker-preview-signing-public.cer"),
+            Path.Combine(root, "trust", "patcher2-signing-public.cer"),
             "test");
         try
         {
@@ -200,7 +211,7 @@ public sealed class UpdateCoordinatorTests
             $"while (-not (Test-Path -LiteralPath '{Escape(releasePath)}')) {{ Start-Sleep -Milliseconds 10 }}; " +
             $"Copy-Item -LiteralPath '{Escape(fixturePath)}' -Destination $CompatibilityStatePath -Force");
         await File.WriteAllTextAsync(
-            Path.Combine(trust, "visible-marker-preview-signing-public.cer"),
+            Path.Combine(trust, "patcher2-signing-public.cer"),
             "test");
         try
         {
@@ -243,7 +254,7 @@ public sealed class UpdateCoordinatorTests
                     Path.Combine(root, "GW2Citadel-Self-Repair.ps1"),
                     "param([switch]$RunProductionUpdateCheck,[string]$CurrentVersion,[string]$InstallRoot,[string]$PublicKeyPath,[string]$CompatibilityStatePath) exit 9");
                 await File.WriteAllTextAsync(
-                    Path.Combine(root, "trust", "visible-marker-preview-signing-public.cer"),
+                    Path.Combine(root, "trust", "patcher2-signing-public.cer"),
                     "test");
             }
             try
@@ -283,7 +294,7 @@ public sealed class UpdateCoordinatorTests
         Directory.CreateDirectory(Path.GetDirectoryName(statePath)!);
         await File.WriteAllTextAsync(compatibleFixture, JsonFor(CompatibleDecision("170001")));
         await File.WriteAllTextAsync(pendingFixture, JsonFor(CompatibilityDecision.ForUnknownBuild(170002)));
-        await File.WriteAllTextAsync(Path.Combine(trust, "visible-marker-preview-signing-public.cer"), "test");
+        await File.WriteAllTextAsync(Path.Combine(trust, "patcher2-signing-public.cer"), "test");
         string Escape(string path) => path.Replace("'", "''", StringComparison.Ordinal);
         string scriptPath = Path.Combine(root, "GW2Citadel-Self-Repair.ps1");
         Task? laterCheck = null;

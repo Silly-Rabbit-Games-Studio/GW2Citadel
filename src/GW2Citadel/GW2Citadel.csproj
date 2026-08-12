@@ -35,7 +35,7 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="..\..\GW2Citadel-Self-Repair.ps1" Link="GW2Citadel-Self-Repair.ps1" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="..\..\trust\visible-marker-preview-signing-public.cer" Link="trust\visible-marker-preview-signing-public.cer" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\trust\visible-marker-preview-signing-public.cer" Link="trust\patcher2-signing-public.cer" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\GW2Citadel.Protocol\GW2Citadel.Protocol.csproj" />

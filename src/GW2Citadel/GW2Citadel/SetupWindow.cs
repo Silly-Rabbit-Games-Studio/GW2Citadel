@@ -246,7 +246,7 @@ public sealed class SetupWindow : Window
 			return;
 
 		string script = Path.Combine(AppContext.BaseDirectory, "GW2Citadel-Self-Repair.ps1");
-		string publicKey = Path.Combine(AppContext.BaseDirectory, "trust", "visible-marker-preview-signing-public.cer");
+		string publicKey = Path.Combine(AppContext.BaseDirectory, "trust", "patcher2-signing-public.cer");
 		if (!File.Exists(script) || !File.Exists(publicKey))
 		{
 			_status.Text = "The signed migration helper or pinned public key is missing.";
