@@ -88,6 +88,22 @@ public sealed class AddonMigrationPlanTests : IDisposable
         Assert.Equal(expectedHash, consent.GetProperty("sha256").GetString());
     }
 
+    [Fact]
+    public void ConsentSummaryShowsEveryExactFilenameAndSha256BeforeApproval()
+    {
+        Directory.CreateDirectory(_root);
+        string provider = Path.Combine(_root, "arcdps_bridge.dll");
+        File.WriteAllText(provider, "visible consent bytes");
+        string expectedHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(provider)));
+        AddonMigrationPlan plan = AddonMigrationPlan.Create(_root, Path.Combine(_root, "local-data"));
+
+        string summary = plan.BuildConsentSummary();
+
+        Assert.Contains("arcdps_bridge.dll", summary, StringComparison.Ordinal);
+        Assert.Contains(expectedHash, summary, StringComparison.Ordinal);
+        Assert.Contains("Official d3d11.dll is never migrated", summary, StringComparison.Ordinal);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

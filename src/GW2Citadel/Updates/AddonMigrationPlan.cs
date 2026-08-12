@@ -48,6 +48,22 @@ public sealed class AddonMigrationPlan
     public string MigrationRoot { get; }
     public IReadOnlyList<MigrationOperation> Operations { get; }
 
+    public string BuildConsentSummary()
+    {
+        MigrationOperation[] backups = Operations
+            .Where(operation => operation.Kind == MigrationOperationKind.Backup)
+            .ToArray();
+        string exactFiles = string.Join(
+            Environment.NewLine,
+            backups.Select(operation =>
+                $"- {Path.GetFileName(operation.Source)}{Environment.NewLine}  SHA-256: {operation.Sha256}"));
+        return "GW2Citadel will back up these exact files and hashes:" +
+            Environment.NewLine + Environment.NewLine + exactFiles +
+            Environment.NewLine + Environment.NewLine +
+            "It will verify and install the signed GW2Citadel extension first, validate x64 startup and protocol 2, then move only those approved providers out of the active folder. Any failure restores the prior layout. Official d3d11.dll is never migrated." +
+            Environment.NewLine + Environment.NewLine + "Continue?";
+    }
+
     public string WriteConsent(string? updaterRoot = null)
     {
         string root = Path.GetFullPath(updaterRoot ?? Path.Combine(

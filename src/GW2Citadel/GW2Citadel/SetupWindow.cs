@@ -198,9 +198,7 @@ public sealed class SetupWindow : Window
 			return;
 		}
 
-		string preview = "GW2Citadel will back up these exact files:\n\n" +
-			string.Join(Environment.NewLine, files.Select(file => "• " + file)) +
-			"\n\nIt will verify and install the signed GW2Citadel extension first, validate x64 startup and protocol 2, then move only those providers out of the active folder. Any failure restores the prior layout. Official d3d11.dll is never migrated.\n\nContinue?";
+		string preview = plan.BuildConsentSummary();
 		if (MessageBox.Show(this, preview, "Simplify installation preview", MessageBoxButton.YesNo, MessageBoxImage.Information) != MessageBoxResult.Yes)
 			return;
 

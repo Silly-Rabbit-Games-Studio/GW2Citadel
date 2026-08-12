@@ -350,9 +350,16 @@ public sealed class PowerShellUpdateStartupRecovery : IUpdateStartupRecovery
             {
                 using JsonDocument journal = JsonDocument.Parse(File.ReadAllBytes(journalPath));
                 JsonElement root = journal.RootElement;
-                if (root.TryGetProperty("schemaVersion", out JsonElement schema) && schema.ValueKind == JsonValueKind.Number && schema.GetInt32() == 1 &&
-                    root.TryGetProperty("status", out JsonElement status) && status.ValueKind == JsonValueKind.String &&
-                    status.GetString() is "Prepared" or "RecoveryFailed")
+                bool currentSchema = root.TryGetProperty("schemaVersion", out JsonElement schema) && schema.ValueKind == JsonValueKind.Number && schema.GetInt32() == 1;
+                string? statusValue = root.TryGetProperty("status", out JsonElement status) && status.ValueKind == JsonValueKind.String
+                    ? status.GetString()
+                    : null;
+                if (currentSchema && statusValue is ("Prepared" or "RecoveryFailed"))
+                    return true;
+                if (currentSchema && statusValue == "Committed" &&
+                    root.TryGetProperty("reservations", out JsonElement reservations) && reservations.ValueKind == JsonValueKind.Array && reservations.GetArrayLength() > 0 &&
+                    (!root.TryGetProperty("cleanupCompletedUtc", out JsonElement cleanup) || cleanup.ValueKind == JsonValueKind.Null ||
+                    (cleanup.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(cleanup.GetString()))))
                     return true;
             }
             catch (JsonException)

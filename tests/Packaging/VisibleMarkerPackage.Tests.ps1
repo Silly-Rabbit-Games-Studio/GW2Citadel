@@ -191,7 +191,8 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
             [scriptblock]$WaitAction = { param($duration) },
             [scriptblock]$ValidationAction,
             [scriptblock]$BeforeAtomicMoveAction,
-            [scriptblock]$AfterAtomicMoveAction
+            [scriptblock]$AfterAtomicMoveAction,
+            [scriptblock]$BeforeCommitAction
         )
 
         $arguments = @{
@@ -212,6 +213,7 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
         if ($ValidationAction) { $arguments.ValidationAction = $ValidationAction }
         if ($BeforeAtomicMoveAction) { $arguments.BeforeAtomicMoveAction = $BeforeAtomicMoveAction }
         if ($AfterAtomicMoveAction) { $arguments.AfterAtomicMoveAction = $AfterAtomicMoveAction }
+        if ($BeforeCommitAction) { $arguments.BeforeCommitAction = $BeforeCommitAction }
         Invoke-Patcher2Migration @arguments
     }
 
@@ -332,7 +334,9 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
         }
         else { $null }
         if ($journal) {
-            ((Get-Content -LiteralPath $journal.FullName -Raw | ConvertFrom-Json).status) | Should Be 'Recovered'
+            $recovery = Get-Content -LiteralPath $journal.FullName -Raw | ConvertFrom-Json
+            $recovery.error | Should BeNullOrEmpty
+            $recovery.status | Should Be 'Recovered'
         }
         (Get-FileHash -LiteralPath (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll') -Algorithm SHA256).Hash | Should Be $priorExtensionHash
         foreach ($provider in $priorHashes.Keys) {
@@ -441,7 +445,9 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
             Get-ChildItem -LiteralPath (Join-Path $case.UpdaterRoot 'migrations') -Recurse -Filter 'migration.json' | Select-Object -First 1
         }
         else { $null }
-        ((Get-Content -LiteralPath $journal.FullName -Raw | ConvertFrom-Json).status) | Should Be 'Recovered'
+        $recovery = Get-Content -LiteralPath $journal.FullName -Raw | ConvertFrom-Json
+        $recovery.error | Should BeNullOrEmpty
+        $recovery.status | Should Be 'Recovered'
     }
 
     It 'recovers a prepared journal left after all file moves and restores prior compatibility state' {
@@ -498,6 +504,169 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
         catch { $failure = $_ }
         $failure.Exception.Message | Should Match 'sign'
         (Test-Path -LiteralPath (Join-Path $case.UpdaterRoot 'migrations')) | Should Be $false
+    }
+
+    It 'retains recovery launch exclusion before the first rollback mutation' {
+        $case = New-TestAddonMigrationCase -Name 'migration-recovery-launch-exclusion'
+        $result = Invoke-TestAddonMigration -Case $case
+        $journal = Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json
+        $journal.status = 'Prepared'
+        $journal | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $result.JournalPath -Encoding UTF8
+        $script:recoveryLaunchBlocked = $false
+
+        Recover-Patcher2Migrations -GamePath $case.GameRoot -InstallRoot $case.InstallRoot -UpdaterRoot $case.UpdaterRoot -BeforeAtomicMoveAction {
+            param($journalPath, $operation)
+            if (-not $script:recoveryLaunchBlocked -and $operation.Kind -ceq 'Rollback') {
+                try {
+                    $probe = [IO.File]::Open((Join-Path $case.GameRoot 'Gw2-64.exe'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+                    $probe.Dispose()
+                }
+                catch [IO.IOException] { $script:recoveryLaunchBlocked = $true }
+            }
+        }
+
+        $script:recoveryLaunchBlocked | Should Be $true
+        ((Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json).status) | Should Be 'Recovered'
+    }
+
+    It 'reconstructs a corrupt disabled provider from its verified dated backup before activation' {
+        $case = New-TestAddonMigrationCase -Name 'migration-corrupt-provider-holding'
+        $originalHash = (Get-GW2CitadelFileSha256Strict -Path (Join-Path $case.GameRoot 'arcdps_bridge.dll'))
+        $result = Invoke-TestAddonMigration -Case $case
+        $journal = Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json
+        $journal.status = 'Prepared'
+        $bridge = @($journal.legacyProviders | Where-Object name -ceq 'arcdps_bridge.dll') | Select-Object -First 1
+        Set-Content -LiteralPath $bridge.disabled -Value 'corrupt disabled bytes'
+        $journal | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $result.JournalPath -Encoding UTF8
+
+        Recover-Patcher2Migrations -GamePath $case.GameRoot -InstallRoot $case.InstallRoot -UpdaterRoot $case.UpdaterRoot
+
+        (Get-GW2CitadelFileSha256Strict -Path $bridge.source) | Should Be $originalHash
+        ((Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json).status) | Should Be 'Recovered'
+    }
+
+    It 'reconstructs corrupt prior extension and compatibility holding bytes from verified backups' {
+        $case = New-TestAddonMigrationCase -Name 'migration-corrupt-prior-holding'
+        $priorCompatibility = Join-Path $case.UpdaterRoot 'compatibility.json'
+        Set-Content -LiteralPath $priorCompatibility -Value 'prior compatibility bytes'
+        $priorCompatibilityHash = Get-GW2CitadelFileSha256Strict -Path $priorCompatibility
+        $priorExtensionHash = Get-GW2CitadelFileSha256Strict -Path (Join-Path $case.GameRoot 'arcdps_gw2citadel.dll')
+        $result = Invoke-TestAddonMigration -Case $case
+        $journal = Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json
+        $journal.status = 'Prepared'
+        Set-Content -LiteralPath $journal.extension.priorHolding -Value 'corrupt prior extension holding'
+        Set-Content -LiteralPath $journal.compatibility.priorHolding -Value 'corrupt prior compatibility holding'
+        $journal | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $result.JournalPath -Encoding UTF8
+
+        Recover-Patcher2Migrations -GamePath $case.GameRoot -InstallRoot $case.InstallRoot -UpdaterRoot $case.UpdaterRoot
+
+        (Get-GW2CitadelFileSha256Strict -Path $journal.extension.target) | Should Be $priorExtensionHash
+        (Get-GW2CitadelFileSha256Strict -Path $journal.compatibility.target) | Should Be $priorCompatibilityHash
+        ((Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json).status) | Should Be 'Recovered'
+    }
+
+    It 'retains installed extension compatibility bytes and all exact provider paths through commit' {
+        $case = New-TestAddonMigrationCase -Name 'migration-final-commit-locks'
+        $script:extensionCommitWriteBlocked = $false
+        $script:compatibilityCommitWriteBlocked = $false
+        $script:providerCommitWritesBlocked = 0
+
+        $result = Invoke-TestAddonMigration -Case $case -BeforeCommitAction {
+            param($journalPath)
+            $journal = Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json
+            try { Set-Content -LiteralPath $journal.extension.target -Value 'racing installed extension' }
+            catch [IO.IOException] { $script:extensionCommitWriteBlocked = $true }
+            try { Set-Content -LiteralPath $journal.compatibility.target -Value 'racing compatibility state' }
+            catch [IO.IOException] { $script:compatibilityCommitWriteBlocked = $true }
+            foreach ($provider in $script:GW2CitadelSupersededProviders) {
+                try { Set-Content -LiteralPath (Join-Path $journal.gameRoot $provider) -Value 'racing provider reintroduction' }
+                catch [IO.IOException] { $script:providerCommitWritesBlocked++ }
+            }
+        }
+
+        $journal = Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json
+        $script:extensionCommitWriteBlocked | Should Be $true
+        $script:compatibilityCommitWriteBlocked | Should Be $true
+        $script:providerCommitWritesBlocked | Should Be $script:GW2CitadelSupersededProviders.Count
+        (Get-GW2CitadelFileSha256Strict -Path $journal.extension.target) | Should Be $journal.extension.installedSha256
+        (Get-GW2CitadelFileSha256Strict -Path $journal.compatibility.target) | Should Be $journal.compatibility.publishedSha256
+        foreach ($provider in $script:GW2CitadelSupersededProviders) {
+            (Test-Path -LiteralPath (Join-Path $case.GameRoot $provider) -PathType Leaf) | Should Be $false
+        }
+        $journal.status | Should Be 'Committed'
+    }
+
+    It 'locks and post-verifies the exact validated compatibility bytes during publication' {
+        $case = New-TestAddonMigrationCase -Name 'migration-compatibility-publish-race'
+        $script:compatibilityPublishWriteBlocked = $false
+        $result = Invoke-TestAddonMigration -Case $case -BeforeAtomicMoveAction {
+            param($journalPath, $operation)
+            if ($operation.Source -like '*validated-compatibility.json') {
+                try { Set-Content -LiteralPath $operation.Source -Value 'racing compatibility bytes' }
+                catch [IO.IOException] { $script:compatibilityPublishWriteBlocked = $true }
+            }
+        }
+
+        $journal = Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json
+        $script:compatibilityPublishWriteBlocked | Should Be $true
+        (Get-GW2CitadelFileSha256Strict -Path $journal.compatibility.target) | Should Be $journal.compatibility.publishedSha256
+    }
+
+    It 'retains verified rollback source handles while reactivating providers compatibility and the prior extension' {
+        $case = New-TestAddonMigrationCase -Name 'migration-rollback-source-locks'
+        $priorCompatibility = Join-Path $case.UpdaterRoot 'compatibility.json'
+        Set-Content -LiteralPath $priorCompatibility -Value 'prior compatibility bytes'
+        $result = Invoke-TestAddonMigration -Case $case
+        $journal = Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json
+        $journal.status = 'Prepared'
+        $journal | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $result.JournalPath -Encoding UTF8
+        $script:rollbackSourceWritesBlocked = 0
+
+        Recover-Patcher2Migrations -GamePath $case.GameRoot -InstallRoot $case.InstallRoot -UpdaterRoot $case.UpdaterRoot -BeforeAtomicMoveAction {
+            param($journalPath, $operation)
+            if ($operation.Kind -ceq 'Rollback' -and -not [string]::IsNullOrWhiteSpace([string]$operation.Sha256)) {
+                try { Set-Content -LiteralPath $operation.Source -Value 'racing corrupt restore bytes' }
+                catch [IO.IOException] { $script:rollbackSourceWritesBlocked++ }
+            }
+        }
+
+        $script:rollbackSourceWritesBlocked | Should BeGreaterThan 5
+        $recovered = Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json
+        $recovered.status | Should Be 'Recovered'
+        (Get-GW2CitadelFileSha256Strict -Path $recovered.extension.target) | Should Be $recovered.extension.priorSha256
+        (Get-GW2CitadelFileSha256Strict -Path $recovered.compatibility.target) | Should Be $recovered.compatibility.priorSha256
+        foreach ($entry in @($recovered.legacyProviders)) {
+            (Get-GW2CitadelFileSha256Strict -Path $entry.source) | Should Be $entry.sha256
+        }
+    }
+
+    It 'finishes committed provider-path reservation cleanup under startup launch exclusion' {
+        $case = New-TestAddonMigrationCase -Name 'migration-committed-cleanup-recovery'
+        $result = Invoke-TestAddonMigration -Case $case
+        $journal = Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json
+        $reservation = @($journal.reservations | Where-Object name -ceq 'arcdps_bridge.dll') | Select-Object -First 1
+        [IO.File]::Move([string]$reservation.holding, [string]$reservation.source)
+        $journal.cleanupCompletedUtc = $null
+        $journal | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $result.JournalPath -Encoding UTF8
+        $script:cleanupLaunchBlocked = $false
+
+        Recover-Patcher2Migrations -GamePath $case.GameRoot -InstallRoot $case.InstallRoot -UpdaterRoot $case.UpdaterRoot -BeforeAtomicMoveAction {
+            param($journalPath, $operation)
+            if ($operation.Kind -ceq 'Cleanup') {
+                try {
+                    $probe = [IO.File]::Open((Join-Path $case.GameRoot 'Gw2-64.exe'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+                    $probe.Dispose()
+                }
+                catch [IO.IOException] { $script:cleanupLaunchBlocked = $true }
+            }
+        }
+
+        $recovered = Get-Content -LiteralPath $result.JournalPath -Raw | ConvertFrom-Json
+        $recovered.status | Should Be 'Committed'
+        $recovered.cleanupCompletedUtc | Should Not BeNullOrEmpty
+        $script:cleanupLaunchBlocked | Should Be $true
+        (Test-Path -LiteralPath $reservation.source) | Should Be $false
+        (Get-GW2CitadelFileSha256Strict -Path $reservation.holding) | Should Be $reservation.sha256
     }
 }
 

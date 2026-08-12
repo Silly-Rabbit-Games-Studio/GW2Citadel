@@ -103,6 +103,12 @@ public sealed class UpdateCoordinatorTests
             File.WriteAllText(journal, "{\"schemaVersion\":1,\"status\":\"Committed\"}");
             Assert.False(PowerShellUpdateStartupRecovery.HasIncompleteTransaction(root));
 
+            File.WriteAllText(journal, "{\"schemaVersion\":1,\"status\":\"Committed\",\"cleanupCompletedUtc\":null,\"reservations\":[{\"name\":\"arcdps_bridge.dll\"}]}");
+            Assert.True(PowerShellUpdateStartupRecovery.HasIncompleteTransaction(root));
+
+            File.WriteAllText(journal, "{\"schemaVersion\":2,\"status\":\"Committed\",\"cleanupCompletedUtc\":null,\"reservations\":[{\"name\":\"arcdps_bridge.dll\"}]}");
+            Assert.False(PowerShellUpdateStartupRecovery.HasIncompleteTransaction(root));
+
             File.WriteAllText(journal, "{\"schemaVersion\":1,\"status\":\"Prepared\"}");
             Assert.True(PowerShellUpdateStartupRecovery.HasIncompleteTransaction(root));
         }
