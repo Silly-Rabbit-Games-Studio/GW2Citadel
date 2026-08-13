@@ -6,7 +6,7 @@ Official project: [gameforgecollective/GW2Citadel](https://github.com/gameforgec
 
 ## Current preview
 
-**0.2.5** is an active-development Windows preview, not a final release. Its owned combat-data path requires exactly:
+**0.2.5.1** is an active-development Windows preview, not a final release. Its owned combat-data path requires exactly:
 
 1. **Official arcDPS** - `d3d11.dll`, obtained separately from deltaConnected.
 2. **GW2Citadel Extension** - `arcdps_gw2citadel.dll`, original GW2Citadel code included in the preview ZIP.
@@ -26,6 +26,7 @@ The local Task 9 artifact is intentionally not published. Its signed compatibili
 - WvW rank, assigned color, score, and objective ownership.
 - An information panel below the map, keeping tiles and markers unobscured.
 - Patcher 2 fail-closed compatibility decisions, transactional legacy-provider migration, rollback, update notifications, and explicit confirmation before an official arcDPS replacement.
+- Updater compatibility notice now auto-hides **Compatibility Pending** after 18 seconds if no durable install/rollback result appears, reducing screen clutter while keeping alerts available in the event log and for action-required paths.
 
 Only data delivered through the installed providers can appear in combat views. Live accuracy still requires in-game validation.
 

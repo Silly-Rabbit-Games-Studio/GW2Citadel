@@ -1,3 +1,9 @@
+GW2Citadel v0.2.5.1 - Updater Notice Auto-Hide Hotfix
+
+- Adds auto-hide for temporary `Compatibility pending` updater banners so the window does not stay locked in a pending warning state during long waits.
+- Keeps durable `Installed` and `Rolled back` results visible and action-priority when no action is required.
+- Preserves previous protections: fail-closed compatibility decisions, migration safety, and signed owned-manifest checks are unchanged.
+
 GW2Citadel v0.2.5 - Patcher 2 Owned Extension Testing Preview
 
 - Replaces the required legacy bridge/boon-table/Extras path with one original x64 arcdps_gw2citadel.dll.
