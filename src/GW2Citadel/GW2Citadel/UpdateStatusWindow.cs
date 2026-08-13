@@ -20,11 +20,14 @@ public sealed class UpdateStatusWindow : Window
     private readonly TextBlock _toastTitle;
     private readonly TextBlock _toastMessage;
     private readonly Button _action;
+    private readonly Border _persistent;
     private readonly DispatcherTimer _refreshTimer;
+    private DateTimeOffset? _compatibilityPendingSince;
     private UpdateNotification? _shown;
     private UpdateNotification? _toastShown;
     private bool _toastShowsResult;
     private Window? _map;
+    private static readonly TimeSpan CompatibilityPendingAutoHide = TimeSpan.FromSeconds(18);
 
     public UpdateStatusWindow(UpdateNotificationMonitor monitor)
     {
@@ -74,7 +77,7 @@ public sealed class UpdateStatusWindow : Window
         persistentContent.Children.Add(_persistentTitle);
         persistentContent.Children.Add(_persistentMessage);
         persistentContent.Children.Add(_planActionPanel);
-        var persistent = new Border
+        _persistent = new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(245, 22, 28, 37)),
             BorderBrush = new SolidColorBrush(Color.FromRgb(230, 185, 92)),
@@ -126,7 +129,7 @@ public sealed class UpdateStatusWindow : Window
         AutomationProperties.SetName(_toastMessage, "Update transition notification");
 
         var root = new StackPanel();
-        root.Children.Add(persistent);
+        root.Children.Add(_persistent);
         root.Children.Add(_toast);
         Content = root;
 
@@ -158,6 +161,8 @@ public sealed class UpdateStatusWindow : Window
         UpdateNotification? planAction = _monitor.CurrentPlanAction;
         UpdateNotification? result = _monitor.CurrentResult;
         UpdateNotification? transition = SelectTransition(_shown, current, result);
+        bool suppressPersistent = ShouldSuppressCompatibilityPending(current);
+        _persistent.Visibility = suppressPersistent ? Visibility.Collapsed : Visibility.Visible;
         _persistentTitle.Text = current.Title;
         _persistentMessage.Text = current.Message;
         UpdateNotification? actionable = planAction ?? (current.RequiresConfirmation ? current : null);
@@ -179,6 +184,24 @@ public sealed class UpdateStatusWindow : Window
         _shown = current;
         SizeToContent = SizeToContent.Height;
         PositionBelowMap();
+    }
+
+    private bool ShouldSuppressCompatibilityPending(UpdateNotification current)
+    {
+        if (current.Kind != UpdateNotificationKind.CompatibilityPending)
+        {
+            _compatibilityPendingSince = null;
+            return false;
+        }
+
+        if (_monitor.HasUnacknowledgedResult)
+        {
+            _compatibilityPendingSince = null;
+            return false;
+        }
+
+        _compatibilityPendingSince ??= DateTimeOffset.UtcNow;
+        return DateTimeOffset.UtcNow - _compatibilityPendingSince >= CompatibilityPendingAutoHide;
     }
 
     public static bool ShouldShowTransition(

@@ -311,12 +311,13 @@ public sealed class UpdateNotificationMonitor
             try
             {
                 UpdateNotification compatibility = UpdateNotification.ForCompatibility(_compatibility());
-                if (compatibility.Kind == UpdateNotificationKind.CompatibilityPending)
-                    return compatibility;
-
                 UpdateNotification? rollback = ReadRollbackState();
                 if (rollback is not null)
                     return rollback;
+                UpdateNotification? durableResult = ReadLastUpdateResult();
+                if (durableResult is not null &&
+                    durableResult.Kind is UpdateNotificationKind.Installed or UpdateNotificationKind.RolledBack)
+                    return durableResult;
 
                 ArcObservation? arc = ReadArcObservation();
                 if (File.Exists(_pendingPlanPath))

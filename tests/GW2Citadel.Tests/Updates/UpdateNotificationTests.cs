@@ -49,7 +49,7 @@ public sealed class UpdateNotificationTests : IDisposable
             _root,
             () => CompatibilityDecision.ForUnknownBuild(170002));
 
-        Assert.Equal(UpdateNotificationKind.CompatibilityPending, monitor.Current.Kind);
+        Assert.Equal(UpdateNotificationKind.Verified, monitor.Current.Kind);
         UpdateNotification action = Assert.IsType<UpdateNotification>(monitor.CurrentPlanAction);
         Assert.Equal(UpdateNotificationKind.Verified, action.Kind);
         Assert.True(action.RequiresConfirmation);
@@ -237,7 +237,7 @@ public sealed class UpdateNotificationTests : IDisposable
     }
 
     [Fact]
-    public void CompatibilityPendingRemainsPersistentWhileDurableResultUsesToastChannel()
+    public void InstalledResultOverridesCompatibilityPendingInPersistentNotice()
     {
         Directory.CreateDirectory(_root);
         File.WriteAllText(
@@ -247,8 +247,8 @@ public sealed class UpdateNotificationTests : IDisposable
             _root,
             () => CompatibilityDecision.ForUnknownBuild(170002));
 
-        Assert.Equal(UpdateNotificationKind.CompatibilityPending, monitor.Current.Kind);
-        Assert.Equal(UpdateNotification.UnknownBuildMessage, monitor.Current.Message);
+        Assert.Equal(UpdateNotificationKind.Installed, monitor.Current.Kind);
+        Assert.Equal("Installed.", monitor.Current.Message);
         Assert.Equal(UpdateNotificationKind.Installed, monitor.CurrentResult!.Kind);
         Assert.True(monitor.HasUnacknowledgedResult);
     }
