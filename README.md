@@ -6,7 +6,7 @@ Official project: [gameforgecollective/GW2Citadel](https://github.com/gameforgec
 
 ## Current preview
 
-**0.2.5.1** is an active-development Windows preview, not a final release. Its owned combat-data path requires exactly:
+**0.2.6** is an active-development Windows preview, not a final release. Its owned combat-data path requires exactly:
 
 1. **Official arcDPS** - `d3d11.dll`, obtained separately from deltaConnected.
 2. **GW2Citadel Extension** - `arcdps_gw2citadel.dll`, original GW2Citadel code included in the preview ZIP.

@@ -1,4 +1,4 @@
-GW2Citadel v0.2.5.1 - Updater Notice Auto-Hide Hotfix
+GW2Citadel v0.2.6 - Updater Notice Auto-Hide Hotfix
 
 - Adds auto-hide for temporary `Compatibility pending` updater banners so the window does not stay locked in a pending warning state during long waits.
 - Keeps durable `Installed` and `Rolled back` results visible and action-priority when no action is required.
