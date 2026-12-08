@@ -5,7 +5,7 @@ GW2Citadel is an independent community project. It does not automate gameplay, c
 
 ## Download GW2Citadel 0.2.9.5 for Windows
 
-**[Download the Windows x64 ZIP](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/raw/19b39b8a0dd9753358d74a490e038ded1f1c973e/downloads/GW2Citadel-0.2.9.5-personal-meter-win-x64.zip)** · [Prerelease notes](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/tag/v0.2.9.5) · [Personal meter setup](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/blob/v0.2.9.5/docs/personal-meter.md)
+**[Download the Windows x64 ZIP](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/v0.2.9.5/GW2Citadel-0.2.9.5-personal-meter-win-x64.zip)** · [Prerelease notes](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/tag/v0.2.9.5) · [Personal meter setup](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/blob/v0.2.9.5/docs/personal-meter.md)
 
 Use this versioned ZIP to install the prerelease. The loose executable in the repository root belongs to an older build.
 
