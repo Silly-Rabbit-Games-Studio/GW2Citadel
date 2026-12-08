@@ -3,17 +3,15 @@ GW2Citadel is a lightweight Windows companion overlay for Guild Wars 2. It combi
 
 GW2Citadel is an independent community project. It does not automate gameplay, control your character, or bypass Guild Wars 2 protections.
 
-## Download GW2Citadel 0.2.9.5 for Windows
+## Download GW2Citadel 0.2.9.6 for Windows
 
-**[Download the Windows x64 ZIP](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/v0.2.9.5/GW2Citadel-0.2.9.5-personal-meter-win-x64.zip)** · [Prerelease notes](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/tag/v0.2.9.5) · [Personal meter setup](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/blob/v0.2.9.5/docs/personal-meter.md)
+**[Download GW2Citadel 0.2.9.6 for Windows x64](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/v0.2.9.6/GW2Citadel-0.2.9.6-win-x64.zip)** · [Release notes](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/tag/v0.2.9.6)
 
-Use this versioned ZIP to install the prerelease. The loose executable in the repository root belongs to an older build.
+Existing users need this ZIP once to enable automatic companion updates. The loose executable in the repository root is an older build.
 
-The built-in **Personal Combat Meter** reads damage dealt, damage taken, critical hits and self-healing from your visible English combat chat. It displays observed DPS and the largest strike. Totals refresh every 30 seconds, and Mumble Link supplies the fight timer. Personal works with arcDPS uninstalled.
+The built-in **Combat Meter** counts damage dealt and taken, critical hits, and self-healing from your visible English combat chat. It also shows observed DPS and your largest strike. Mumble Link supplies the fight timer. The meter works with arcDPS uninstalled. Automated tests cover sample combat messages. Accuracy during an actual fight still needs in-game verification. [Combat Meter setup](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/blob/v0.2.9.6/docs/personal-meter.md).
 
-Map tiles can refresh after ten minutes even when you stand still. WvW map changes depend on ArenaNet publishing the updated data.
-
-**ZIP SHA-256** `61e88285b53261f988753d08ace49bd2b44c1d8004791c1f3db34594e8e9daab`
+In WvW, **Zone** fits the active map. Calibrated terrain from the Guild Wars 2 Wiki covers Seared Borderlands. GW2 Elite Insights supplies artwork for classic WvW maps and Edge of the Mists. Where available, Citadel draws ArenaNet’s sector boundaries and objectives over the terrain. Choose **Follow a WvW team** to see objective owners and the borderland’s home-team name without an account API key. Citadel checks the selected match every 20 seconds and refreshes map metadata and objective locations every ten minutes. Rotations appear once ArenaNet publishes the data. [WvW map controls](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/blob/v0.2.9.6/docs/wvw-map.md).
 
 ### Legacy exit-crash fixer
 
@@ -27,7 +25,7 @@ The fixer verifies the patched DLL with SHA-256 and creates a timestamped backup
 
 ## Interface
 
-Statistics opens on the **Personal** tab. The **MORE** menu includes the following tools.
+Statistics opens on the **COMBAT METER** tab. The **MORE** menu includes the following tools.
 
 - Combat, DPS, healing, and boons
 - NPC and WvW siege statistics
@@ -55,12 +53,16 @@ Statistics opens on the **Personal** tab. The **MORE** menu includes the followi
 
 ## Installation
 
-1. Install the Microsoft .NET 9 Desktop Runtime for Windows x64. English text recognition must be available in Windows for the chat reader.
-2. Close older copies of Citadel. Extract the whole Windows ZIP into a fresh folder and run `GW2Citadel.exe` from that folder. The overlay should show **0.2.9.5**.
-3. In Guild Wars 2, open an English combat chat tab and enable incoming and outgoing damage and healing. In Citadel, select **MORE → PERSONAL COMBAT METER → Choose chat area**, then mark the message area and return to the game.
-4. To check the meter, land a few strikes or heal yourself below full health. Compare the new chat lines with the totals after the next 30-second refresh. Fast scrolling and unclear text can cause missed hits.
+1. Install the Microsoft .NET 9 Desktop Runtime for Windows x64. Enable Windows English text recognition to use the Combat Meter.
+2. Close older copies of Citadel, extract the entire ZIP into a writable folder, and run `GW2Citadel.exe` from that folder. Check that the overlay shows **0.2.9.6**.
+3. In Guild Wars 2, open a dedicated English combat chat tab and enable incoming and outgoing damage and healing. Open **MORE → COMBAT METER → Choose chat area** in Citadel, then drag around several complete message lines in the game. Confirm the selection and return to the game.
+4. Strike a target or heal yourself below full health. The first recognized new hit or self-heal displays immediately. Later totals refresh every 30 seconds and when you switch back to Citadel. Lines that scroll away too quickly or are hard to read can be missed.
 
-Install this prerelease from the ZIP. Automatic patch delivery requires a signed update manifest from the studio.
+### Future app updates
+
+Citadel checks the studio's latest Windows release at startup and every ten minutes while the companion is open. **MORE → APP UPDATES → Check now** runs a check immediately. Citadel downloads a newer ZIP in the background and verifies its size and SHA-256 against GitHub's release metadata.
+
+When the update is ready, choose **Restart to update**. Guild Wars 2 can stay open. After the update, launch **GW2Citadel** from the Windows Start menu to open the updated copy. Opening an older extracted executable starts that version.
 
 ## Optional add-ons
 
@@ -110,9 +112,9 @@ Never publish an API key or Discord webhook URL.
 - Match the administrator permission level of Guild Wars 2.
 - Restart both applications.
 
-### The personal meter is empty
+### The Combat Meter is empty
 
-Choose the combat chat area, keep the game in focus, and generate a new hit or self-heal after the reader starts. The first screen of chat establishes a baseline. Use **Start reading** to resume a saved area. The [personal meter guide](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/blob/v0.2.9.5/docs/personal-meter.md) explains the controls and how observed DPS is calculated.
+Choose the combat chat area, keep the game in focus, and generate a new hit or self-heal after the reader starts. The first screen of chat establishes a baseline. Use **Start reading** to resume a saved area. The [Combat Meter guide](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/blob/v0.2.9.6/docs/personal-meter.md) explains the controls and how observed DPS is calculated.
 
 The **ARC DAMAGE** and other optional squad views require a compatible provider. Check the provider log if those views stay empty.
 
@@ -131,7 +133,7 @@ dotnet build .\src\GW2Citadel\GW2Citadel.csproj
 dotnet run --project .\src\GW2Citadel\GW2Citadel.csproj
 ```
 
-Source for this preview is available at the [v0.2.9.5 tag](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/tree/v0.2.9.5).
+Source for this release is available at the [v0.2.9.6 tag](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/tree/v0.2.9.6).
 
 Local settings are stored at `%LOCALAPPDATA%\GW2Citadel\settings.json`.
 
