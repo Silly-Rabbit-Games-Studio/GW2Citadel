@@ -7,7 +7,7 @@ GW2Citadel is a lightweight Windows companion overlay for Guild Wars 2. It combi
 1. Download **GW2Citadel-0.2.9.6-win-x64.zip** from the [studio release page](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/tag/v0.2.9.6). Install the Microsoft .NET 9 Desktop Runtime for Windows x64 if the app requests it.
 2. Extract the entire ZIP into a writable folder, close older copies of Citadel, and run `GW2Citadel.exe` from the extracted folder.
 3. For combat statistics, open **MORE > COMBAT METER** and select the full message area of an English combat chat tab. The meter counts your visible strikes and self-heals independently of arcDPS. [Combat Meter setup](docs/personal-meter.md).
-4. In WvW, **Zone** fits the active borderland. Choose **Follow a WvW team** to see objective owners from a public match without an account API key. [WvW map controls](docs/wvw-map.md).
+4. In Mist War, **Zone** fits the active map and loads its terrain beneath the objectives. Choose **Follow a WvW team** to see objective owners from a public match without an account API key. [WvW map controls](docs/wvw-map.md).
 5. **MORE > APP UPDATES** shows the installed version and checks the studio's latest Windows release. Starting with 0.2.9.6, GW2Citadel checks automatically on launch and every ten minutes while open. When a newer release is ready, one click restarts the companion. Guild Wars 2 can stay open.
 
 ### How app updates work
@@ -109,6 +109,8 @@ After extraction, the bundled updater helper can be loaded for signed update, mi
 ## Development
 
 GW2Citadel uses .NET 9/WPF and an original C++20/MSVC x64 arcDPS extension.
+
+To package the standalone companion on Windows, run `./scripts/Build-StudioRelease.ps1 -OutputDirectory ./artifacts/studio-release`. A stable Git tag matching the four-part version in the companion project runs the Windows tests, builds the portable ZIP and publishes it to the app's GitHub release channel. Use a new version and tag for each release.
 
 ```powershell
 dotnet test .\tests\GW2Citadel.Tests\GW2Citadel.Tests.csproj -c Release

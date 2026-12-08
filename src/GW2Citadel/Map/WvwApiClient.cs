@@ -208,7 +208,14 @@ public sealed class WvwApiClient
                         ParseTeam(StringValue(entry, "owner")), flipped, StringValue(entry, "claimed_by") ?? "")
                     { MapId = mapId });
                 }
-                matchMaps.Add(new WvwMatchMap(mapId, objectives));
+                int homeTeamId = StringValue(map, "type") switch
+                {
+                    "RedHome" => MatchmakingTeam(worlds, "red"),
+                    "BlueHome" => MatchmakingTeam(worlds, "blue"),
+                    "GreenHome" => MatchmakingTeam(worlds, "green"),
+                    _ => 0
+                };
+                matchMaps.Add(new WvwMatchMap(mapId, objectives) { HomeTeamId = homeTeamId });
             }
         }
         return new WvwMatchDocument(
@@ -228,10 +235,12 @@ public sealed class WvwApiClient
         {
             string? id = StringValue(entry, "id");
             if (string.IsNullOrWhiteSpace(id) || !TryMapId(entry, "map_id", out int mapId)) continue;
-            var objectivePosition = ReadPoint(entry, "coord");
+            string type = StringValue(entry, "type") ?? "Objective";
+            var labelPosition = ReadPoint(entry, "label_coord");
+            var objectivePosition = SearedObjectivePositions.Resolve(mapId, id, type, ReadPoint(entry, "coord"), labelPosition);
             // Some spawns and mercenary camps expose only a map label anchor.
-            var visiblePosition = objectivePosition ?? ReadPoint(entry, "label_coord");
-            definitions[id] = new WvwObjectiveState(id, StringValue(entry, "type") ?? "Objective", CompetitiveTeam.None)
+            var visiblePosition = objectivePosition ?? labelPosition;
+            definitions[id] = new WvwObjectiveState(id, type, CompetitiveTeam.None)
             {
                 MapId = mapId,
                 Name = StringValue(entry, "name") ?? id,

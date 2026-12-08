@@ -1,5 +1,9 @@
 # Third-party notices
 
+## Mist War map overviews
+
+Guild Wars 2 map artwork and names belong to ArenaNet and its licensors. GW2Citadel requests map images from their online hosts when displaying a supported map. The data used to position these images comes from the Guild Wars 2 API, the Guild Wars 2 Wiki and the map calibrations published by the GW2 Elite Insights project. Objective ownership comes from ArenaNet's WvW match service. [Guild Wars 2 Wiki](https://wiki.guildwars2.com/wiki/World_versus_World) · [GW2 Elite Insights](https://github.com/baaron4/GW2-Elite-Insights-Parser) · [Guild Wars 2 API](https://api.guildwars2.com/v2/wvw/matches).
+
 The Patcher 2 preview ZIP contains no borrowed provider binary. In particular, it does not redistribute official arcDPS, `arcdps_bridge`, ArcDPS Healing Stats, GW2 ArcDPS Boon Table, or arcdps_unofficial_extras. Official arcDPS is independently obtained from deltaConnected and remains subject to its publisher's terms. ArcDPS Healing Stats may remain separately installed as an optional legacy provider; GW2Citadel neither bundles nor disables it and does not claim its healing data as owned-extension reception.
 
 The source repository retains a legacy optional exit-crash fixer and auditable patch derived from `arcdps_bridge` v1.0.4 by Robin Gustafsson. That legacy binary is not part of the Patcher 2 preview ZIP. It is distributed under the MIT License. Source: https://github.com/knobin/arcdps_bridge/tree/v1.0.4. Modification: retain the stopped server object until DLL unload to prevent a late-callback use-after-free during Guild Wars 2 shutdown.

@@ -26,6 +26,11 @@ public sealed class MapOverlayWindow : Window
     private readonly Gw2MapMetadataClient _metadataClient;
     private readonly MapTileCache _tileCache;
     private readonly Canvas _mapCanvas = new() { Background = new SolidColorBrush(Color.FromRgb(14, 20, 28)), ClipToBounds = true };
+    private readonly CurrentWvwTerrain _terrainLayer = new();
+    private readonly WvwTerrainClient _terrainClient;
+    private WvwTerrainArtwork? _terrain;
+    private CancellationTokenSource? _terrainRequest;
+    private DateTimeOffset _nextTerrain;
     private readonly CurrentWvwSectors _sectorLayer = new();
     private readonly WvwSectorGeometryClient _sectorClient;
     private WvwSectorMap? _sectors;
@@ -116,6 +121,7 @@ public sealed class MapOverlayWindow : Window
 
         _metadataClient = new Gw2MapMetadataClient(_api);
         _sectorClient = new WvwSectorGeometryClient(_api);
+        _terrainClient = new WvwTerrainClient(_tiles);
         _dailyClient = new WizardVaultDailyClient(_api);
         _wvwClient = new WvwApiClient(_api);
         string cacheRoot = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GW2Citadel", "MapCache");
@@ -161,6 +167,7 @@ public sealed class MapOverlayWindow : Window
 
         _mapLayer = new Grid { ClipToBounds = true };
         _mapLayer.Children.Add(_mapCanvas);
+        _mapLayer.Children.Add(_terrainLayer);
         _mapLayer.Children.Add(_sectorLayer);
         _mapLayer.Children.Add(_objectiveCanvas);
         Panel.SetZIndex(_visibleMarkerCanvas, 1);
@@ -336,7 +343,10 @@ public sealed class MapOverlayWindow : Window
             _nextInformationRefresh = DateTimeOffset.UtcNow.AddSeconds(1);
             _ = RefreshInformationAsync();
             if (_metadata is not null && _lastMarkerView is { Mode: MapMode.Wvw } activeView)
+            {
                 StartSectorRead(_metadata, activeView.LocationKey);
+                StartTerrainRead(_metadata, activeView.LocationKey);
+            }
         }
         double facing = MapCoordinateConverter.FacingDegrees(state.AvatarFront);
         _playerArrow.RenderTransform = new RotateTransform(facing);
@@ -352,6 +362,7 @@ public sealed class MapOverlayWindow : Window
                     bool follow = _controls.ViewMode == MapViewMode.Local;
                     var movement = follow ? new TranslateTransform(-dx, -dy) : Transform.Identity;
                     _mapCanvas.RenderTransform = movement;
+                    _terrainLayer.RenderTransform = movement;
                     _sectorLayer.RenderTransform = movement;
                     _objectiveCanvas.RenderTransform = movement;
                     _visibleMarkerCanvas.RenderTransform = movement;
@@ -455,6 +466,7 @@ public sealed class MapOverlayWindow : Window
             _mapId = state.MapId;
             _metadataBuild = state.BuildId;
             if (refreshMetadata) _nextMetadataRefresh = DateTimeOffset.UtcNow.AddMinutes(10);
+            if (refreshMetadata && cached != metadata) ClearTerrain();
             if (mode == MapMode.Wvw)
             {
                 if (_lastMarkerView == null)
@@ -466,14 +478,19 @@ public sealed class MapOverlayWindow : Window
                     RenderWvwObjectives();
                 }
                 StartSectorRead(metadata, state.LocationKey);
+                StartTerrainRead(metadata, state.LocationKey);
                 _ = RefreshInformationAsync();
             }
-            var images = await Task.WhenAll(view.Tiles.Select(async tile =>
+            bool useArtwork = mode == MapMode.Wvw && _controls.ViewMode != MapViewMode.World &&
+                _terrain?.Source.MapId == metadata.Id;
+            var tiles = useArtwork ? Enumerable.Empty<TilePlacement>() : view.Tiles;
+            var images = await Task.WhenAll(tiles.Select(async tile =>
                 (Placement: tile, Path: await _tileCache.GetTilePathAsync(tile.Key, token, state.BuildId))));
             token.ThrowIfCancellationRequested();
             if (!_renderGenerations.IsCurrent(generation)) return;
             _mapCanvas.Children.Clear();
             _mapCanvas.RenderTransform = Transform.Identity;
+            _terrainLayer.RenderTransform = Transform.Identity;
             _sectorLayer.RenderTransform = Transform.Identity;
             _objectiveCanvas.RenderTransform = Transform.Identity;
             _visibleMarkerCanvas.RenderTransform = Transform.Identity;
@@ -495,7 +512,7 @@ public sealed class MapOverlayWindow : Window
             PositionPlayer(view, view.FacingDegrees, 0, 0);
             _lastRenderedPoint = view.PlayerContinent;
             _lastRenderedZoom = view.Zoom;
-            _missingTiles = images.Length == 0 || images.Any(tile => tile.Path == null);
+            _missingTiles = !useArtwork && (images.Length == 0 || images.Any(tile => tile.Path == null));
             _nextTileRefresh = _missingTiles ? DateTimeOffset.UtcNow.AddSeconds(15) : DateTimeOffset.UtcNow.AddMinutes(10);
             _lastMarkerView = view;
             DrawSectors();
@@ -553,7 +570,9 @@ public sealed class MapOverlayWindow : Window
     private string MapStatus(string name, MapPoint point)
     {
         string text = StatusText(name, point, TyrianClock.GetPhase(DateTimeOffset.UtcNow));
-        if (ShowSectorOverview) return text + "  |  Current WvW sector map";
+        if (ShowTerrain) return text + "  |  Terrain: " + _terrain!.Source.Credit;
+        if (ShowSectorOverview) return text + "  |  Live sectors · terrain " +
+            (_terrainRequest != null ? "loading" : "unavailable");
         if (!_missingTiles) return text;
         return text + (_sectors == null ? "  |  Terrain tiles unavailable" : "  |  Partial terrain • current sector outlines");
     }
@@ -568,12 +587,68 @@ public sealed class MapOverlayWindow : Window
 
     private void ClearSectors()
     {
+        ClearTerrain();
         _sectorRequest?.Cancel();
         _sectorRequest = null;
         _sectors = null;
         _mapCanvas.Visibility = Visibility.Visible;
         _nextSectors = DateTimeOffset.MinValue;
         _sectorLayer.SetView(null, null);
+    }
+
+    private void ClearTerrain()
+    {
+        _terrainRequest?.Cancel();
+        _terrainRequest = null;
+        _terrain = null;
+        _nextTerrain = DateTimeOffset.MinValue;
+        _terrainLayer.SetView(null, null);
+        _terrainLayer.RenderTransform = Transform.Identity;
+    }
+
+    private void StartTerrainRead(MapMetadata map, MumbleLocationKey location)
+    {
+        if (_controls.ViewMode == MapViewMode.World || _terrainRequest != null || DateTimeOffset.UtcNow < _nextTerrain)
+            return;
+        var source = WvwTerrainSource.ForMap(map);
+        _nextTerrain = DateTimeOffset.UtcNow.AddMinutes(10);
+        if (source == null) return;
+        var request = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        _terrainRequest = request;
+        _ = LoadTerrainAsync(source, location, request);
+    }
+
+    private async Task LoadTerrainAsync(WvwTerrainSource source, MumbleLocationKey location, CancellationTokenSource request)
+    {
+        try
+        {
+            var art = await _terrainClient.LoadAsync(source, request.Token);
+            if (_terrainRequest != request || location != _latestMarkerState.LocationKey) return;
+            _terrain = art;
+            DrawSectors();
+        }
+        catch (Exception error) when (error is OperationCanceledException or HttpRequestException or IOException
+            or NotSupportedException or FormatException or System.Runtime.InteropServices.COMException)
+        {
+            if (_terrainRequest == request)
+            {
+                _terrain = null;
+                DrawSectors();
+            }
+        }
+        finally
+        {
+            if (_terrainRequest == request)
+            {
+                _terrainRequest = null;
+                if (_terrain == null)
+                {
+                    _nextTerrain = DateTimeOffset.UtcNow.AddMinutes(1);
+                    _nextTileRefresh = DateTimeOffset.MinValue;
+                }
+            }
+            request.Dispose();
+        }
     }
 
     private void StartSectorRead(MapMetadata map, MumbleLocationKey location)
@@ -609,11 +684,17 @@ public sealed class MapOverlayWindow : Window
         _sectors is { Sectors.Count: > 0 } map && _lastMarkerView is { Mode: MapMode.Wvw } view &&
         map.MapId == view.LocationKey.MapId;
 
+    private bool ShowTerrain => _controls.ViewMode != MapViewMode.World && _terrain != null &&
+        _lastMarkerView is { Mode: MapMode.Wvw } view && _terrain.Source.MapId == view.LocationKey.MapId;
+
     private void DrawSectors()
     {
+        bool terrain = ShowTerrain;
+        _terrainLayer.SetView(terrain ? _terrain : null, _lastMarkerView);
         bool show = _missingTiles || _controls.ViewMode == MapViewMode.Zone;
         _sectorLayer.SetView(show ? _sectors : null, _lastMarkerView);
-        _mapCanvas.Visibility = ShowSectorOverview ? Visibility.Hidden : Visibility.Visible;
+        _sectorLayer.Opacity = terrain ? 0.65 : 1;
+        _mapCanvas.Visibility = terrain || ShowSectorOverview ? Visibility.Hidden : Visibility.Visible;
     }
 
     public void OpenControls()
@@ -1339,6 +1420,8 @@ public sealed class MapOverlayWindow : Window
 
     private string StatusText(string mapName, MapPoint point, string phase)
     {
+        if (_competitiveState is { HasLiveOwnership: true, HomeTeamId: > 0 } match && match.MapId == _metadata?.Id)
+            mapName = $"{WvwApiClient.TeamName(match.HomeTeamId)} {mapName}";
         string events = _controls.EventsEnabled ? "  |  Events: schedule unavailable" : string.Empty;
         return $"{mapName}  |  {point.X:0}, {point.Y:0}  |  Zoom {_zoom}  |  {phase}{events}";
     }

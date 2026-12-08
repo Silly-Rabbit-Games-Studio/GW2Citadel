@@ -7,6 +7,21 @@ namespace GW2Citadel.Tests.Map;
 public sealed class WvwRotationTests
 {
     [Fact]
+    public void VisitingAnotherBorderlandShowsItsHomeTeamEvenWhenFollowingTheBlueTeam()
+    {
+        const string response = """
+            {"id":"1-2","all_worlds":{"red":[1001,11008],"blue":[11001],"green":[11005]},
+             "scores":{"red":4,"blue":3,"green":2},"maps":[
+             {"id":1652,"type":"RedHome","objectives":[]},{"id":38,"type":"Center","objectives":[]}]}
+            """;
+        var match = WvwApiClient.ParseMatch(response);
+        var home = WvwMatchResolver.Resolve(11001, match, DateTimeOffset.UnixEpoch, 1652);
+        Assert.Equal(CompetitiveTeam.Blue, home.AssignedTeam);
+        Assert.Equal("Dwayna's Temple", WvwApiClient.TeamName(home.HomeTeamId));
+        Assert.Equal(0, WvwMatchResolver.Resolve(11001, match, DateTimeOffset.UnixEpoch, 38).HomeTeamId);
+    }
+
+    [Fact]
     public async Task RunningClientFollowsPublicTeamAcrossMatchResetAndRefreshesNewObjectiveLocations()
     {
         const int followedTeam = 11001;

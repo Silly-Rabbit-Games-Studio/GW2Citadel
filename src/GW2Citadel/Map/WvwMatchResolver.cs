@@ -29,6 +29,7 @@ public static class WvwMatchResolver
             team == CompetitiveTeam.None ? "Current WvW team is not in this match." : "WVW API READY")
         {
             MapId = mapId,
+            HomeTeamId = team == CompetitiveTeam.None ? 0 : map?.HomeTeamId ?? 0,
             FollowedTeamId = accountWorldId,
             HasLiveOwnership = team != CompetitiveTeam.None && map is not null
         };

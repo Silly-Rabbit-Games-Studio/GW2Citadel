@@ -5,7 +5,7 @@ GW2Citadel 0.2.9.6
 - Windows combat capture now handles DirectX windows, with visible feedback when chat is covered, too small, or unreadable. Drag over the full combat chat to select it.
 - A single new visible strike can register without a second chat line. The first recognized event appears immediately.
 - WvW uses the active map and floor, a fitted zone overview, and map-specific public objectives. Select a team for current match ownership without an API key.
-- Zone view draws the active map's published WvW sectors when available. Ownership refreshes every 20 seconds for the selected match. Map metadata and objective locations refresh within ten minutes while the app is running.
+- Zone view loads map-specific Mist War terrain beneath the objectives. It follows the game's map ID through Seared beta and regular Alpine or Desert rotations. Sector boundaries provide a fallback when the appropriate artwork is unavailable. Ownership refreshes every 20 seconds for the selected match. Map metadata and objective locations refresh within ten minutes while the app is running.
 
 GW2Citadel v0.2.6 - Updater Notice Auto-Hide Hotfix
 

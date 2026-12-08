@@ -23,7 +23,10 @@ public sealed record WvwObjectiveState(
     public bool IsLabelPosition { get; init; }
 }
 
-public sealed record WvwMatchMap(int Id, IReadOnlyList<WvwObjectiveState> Objectives);
+public sealed record WvwMatchMap(int Id, IReadOnlyList<WvwObjectiveState> Objectives)
+{
+    public int HomeTeamId { get; init; }
+}
 
 public sealed record WvwMatchDocument(
     string Id,
@@ -43,4 +46,5 @@ public sealed record CompetitiveMapState(
     public int MapId { get; init; }
     public bool HasLiveOwnership { get; init; }
     public int FollowedTeamId { get; init; }
+    public int HomeTeamId { get; init; }
 }
