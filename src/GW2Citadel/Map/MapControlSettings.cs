@@ -3,7 +3,7 @@ using GW2Citadel.MarkerMirror;
 
 namespace GW2Citadel.Map;
 
-public enum MapViewMode { Local, World }
+public enum MapViewMode { Local, World, Zone }
 
 public sealed record MapControlSettings(
     bool EventsEnabled = false,
@@ -37,5 +37,10 @@ public sealed record MapControlSettings(
         _ => 7
     };
 
-    public static MapViewMode ToggleView(MapViewMode current) => current == MapViewMode.Local ? MapViewMode.World : MapViewMode.Local;
+    public static MapViewMode ToggleView(MapViewMode current) => current switch
+    {
+        MapViewMode.Local => MapViewMode.Zone,
+        MapViewMode.Zone => MapViewMode.World,
+        _ => MapViewMode.Local
+    };
 }

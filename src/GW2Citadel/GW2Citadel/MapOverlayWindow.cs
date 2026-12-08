@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Immutable;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -21,11 +22,17 @@ namespace GW2Citadel;
 public sealed class MapOverlayWindow : Window
 {
     private readonly HttpClient _api = new() { BaseAddress = new Uri("https://api.guildwars2.com/") };
-    private readonly HttpClient _tiles = new();
+    private readonly HttpClient _tiles = new() { Timeout = TimeSpan.FromSeconds(8) };
     private readonly Gw2MapMetadataClient _metadataClient;
     private readonly MapTileCache _tileCache;
     private readonly Canvas _mapCanvas = new() { Background = new SolidColorBrush(Color.FromRgb(14, 20, 28)), ClipToBounds = true };
+    private readonly CurrentWvwSectors _sectorLayer = new();
+    private readonly WvwSectorGeometryClient _sectorClient;
+    private WvwSectorMap? _sectors;
+    private CancellationTokenSource? _sectorRequest;
+    private DateTimeOffset _nextSectors;
     private readonly Canvas _visibleMarkerCanvas = new() { ClipToBounds = true };
+    private readonly Canvas _objectiveCanvas = new() { ClipToBounds = true };
     private readonly TextBlock _status = MakeText("Waiting for Guild Wars 2 and Mumble Link...", 11, Brushes.White);
     private readonly TextBlock _visibleMarkerStatus = MakeText("VISIBLE MARKERS: PAUSED", 9, Brushes.LightGray, FontWeights.Bold, new Thickness(7, 0, 4, 0));
     private readonly TextBlock _north = MakeCompass("N");
@@ -46,9 +53,14 @@ public sealed class MapOverlayWindow : Window
     private MapMetadata? _metadata;
     private int _mapId;
     private int _zoom = 7;
+    private bool _userChoseView;
     private MapPoint _lastRenderedPoint = MapPoint.Invalid;
     private int _lastRenderedZoom = -1;
     private DateTimeOffset _nextTileRefresh = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextMetadataRefresh;
+    private DateTimeOffset _retryTilesAfter;
+    private bool _missingTiles;
+    private uint _metadataBuild;
     private MapControlSettings _controls;
     private VisibleMarkerSettings _visibleMarkerSettings;
     private MumbleState _latestMarkerState;
@@ -61,6 +73,9 @@ public sealed class MapOverlayWindow : Window
     private MapControlsWindow? _controlsWindow;
     private readonly Button _eventsButton;
     private readonly Button _viewButton;
+    private readonly Button _followTeamButton;
+    private int _followTeamId;
+    private ContextMenu? _openTeamMenu;
     private readonly Border _informationPanel;
     private readonly TextBlock _informationText = MakeText(string.Empty, 11, Brushes.White);
     private readonly WizardVaultDailyClient _dailyClient;
@@ -68,16 +83,20 @@ public sealed class MapOverlayWindow : Window
     private DateTimeOffset _dailyRefreshAfter = DateTimeOffset.MinValue;
     private bool _dailyLoading;
     private DateTimeOffset _wvwRefreshAfter = DateTimeOffset.MinValue;
-    private bool _wvwLoading;
+    private CancellationTokenSource? _wvwRequest;
+    private string _wvwStatus = "";
+    private DateTimeOffset _nextInformationRefresh;
     private WvwAccountContext? _wvwAccount;
     private CompetitiveMapState? _competitiveState;
 
     public MapOverlayWindow(
         double left,
         double top,
-        VisibleMarkerSettings? visibleMarkerSettings = null)
+        VisibleMarkerSettings? visibleMarkerSettings = null,
+        int wvwFollowTeamId = 0)
     {
         _visibleMarkerSettings = visibleMarkerSettings ?? new VisibleMarkerSettings();
+        _followTeamId = Math.Max(0, wvwFollowTeamId);
         _controls = new MapControlSettings { VisibleMarkers = _visibleMarkerSettings };
         Title = "GW2Citadel Native Minimap";
         Width = 420;
@@ -96,6 +115,7 @@ public sealed class MapOverlayWindow : Window
         Background = Brushes.Transparent;
 
         _metadataClient = new Gw2MapMetadataClient(_api);
+        _sectorClient = new WvwSectorGeometryClient(_api);
         _dailyClient = new WizardVaultDailyClient(_api);
         _wvwClient = new WvwApiClient(_api);
         string cacheRoot = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GW2Citadel", "MapCache");
@@ -139,10 +159,13 @@ public sealed class MapOverlayWindow : Window
             ToolTip = "Your active Commander tag (Mumble Link)"
         };
 
-        _mapLayer = new Grid();
+        _mapLayer = new Grid { ClipToBounds = true };
         _mapLayer.Children.Add(_mapCanvas);
+        _mapLayer.Children.Add(_sectorLayer);
+        _mapLayer.Children.Add(_objectiveCanvas);
         Panel.SetZIndex(_visibleMarkerCanvas, 1);
         _mapLayer.Children.Add(_visibleMarkerCanvas);
+        Panel.SetZIndex(_playerArrow, 2);
         _mapLayer.Children.Add(_playerArrow);
         Panel.SetZIndex(_selfCommanderTag, 3);
         _mapLayer.Children.Add(_selfCommanderTag);
@@ -151,6 +174,13 @@ public sealed class MapOverlayWindow : Window
         _mapLayer.Children.Add(_south);
         _mapLayer.Children.Add(_west);
         _informationText.TextWrapping = TextWrapping.Wrap;
+        var information = new StackPanel();
+        _followTeamButton = SmallButton("Follow a WvW team");
+        _followTeamButton.Visibility = Visibility.Collapsed;
+        _followTeamButton.HorizontalAlignment = HorizontalAlignment.Left;
+        _followTeamButton.Click += async (_, _) => await ShowPublicTeamMenuAsync();
+        information.Children.Add(_followTeamButton);
+        information.Children.Add(_informationText);
         _informationPanel = new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(220, 22, 28, 37)),
@@ -167,7 +197,7 @@ public sealed class MapOverlayWindow : Window
             {
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Content = _informationText
+                Content = information
             }
         };
 
@@ -214,7 +244,17 @@ public sealed class MapOverlayWindow : Window
                 RenderVisibleMarkers();
             }
         };
-        MouseWheel += (_, e) => { _zoom = Math.Clamp(_zoom + (e.Delta > 0 ? 1 : -1), 0, 7); };
+        _mapLayer.MouseWheel += (_, e) =>
+        {
+            _userChoseView = true;
+            CancelRender();
+            int zoom = _lastMarkerView?.Zoom ?? _zoom;
+            _controls = _controls with { ViewMode = MapViewMode.Local };
+            _viewButton.Content = "MAP: LOCAL";
+            _zoom = Math.Clamp(zoom + Math.Sign(e.Delta), 0, MaximumLocalZoom());
+            _lastRenderedZoom = -1;
+            e.Handled = true;
+        };
         MouseLeftButtonDown += (_, e) =>
         {
             if (e.LeftButton == MouseButtonState.Pressed)
@@ -226,6 +266,8 @@ public sealed class MapOverlayWindow : Window
             if (!IsVisible)
             {
                 CancelRender();
+                ClearSectors();
+                ResetWvw();
                 _markerPresentations.Invalidate();
                 ClearVisibleMarkers("PAUSED");
             }
@@ -234,6 +276,8 @@ public sealed class MapOverlayWindow : Window
         Closed += (_, _) =>
         {
             CancelRender();
+            ClearSectors();
+            ResetWvw();
             _api.Dispose();
             _tiles.Dispose();
         };
@@ -261,15 +305,22 @@ public sealed class MapOverlayWindow : Window
             Volatile.Read(ref _visibleMarkerSettings))
             ? Visibility.Visible
             : Visibility.Collapsed;
-        if (!IsVisible) return;
-        _ = RefreshInformationAsync();
-        if (locationChanged)
+        if (locationChanged || (state.IsConnected && _metadataBuild != 0 && state.BuildId != 0 && state.BuildId != _metadataBuild))
         {
             CancelRender();
+            ClearSectors();
+            ResetWvw();
+            _mapCanvas.Children.Clear();
+            _lastRenderedPoint = MapPoint.Invalid;
+            _metadata = null;
+            _metadataBuild = state.BuildId;
+            _retryTilesAfter = DateTimeOffset.MinValue;
+            _nextInformationRefresh = DateTimeOffset.MinValue;
             _lastMarkerView = null;
             _lastRenderedZoom = -1;
             ClearVisibleMarkers(state.IsConnected ? "CALIBRATING" : "PAUSED");
         }
+        if (!IsVisible) return;
         if (!state.IsConnected)
         {
             CancelRender();
@@ -277,7 +328,15 @@ public sealed class MapOverlayWindow : Window
             _lastMarkerView = null;
             ClearVisibleMarkers("PAUSED");
             _status.Text = gameRunning ? "Guild Wars 2 detected - waiting for Mumble Link" : "Waiting for Guild Wars 2 and Mumble Link";
+            _informationPanel.Visibility = Visibility.Collapsed;
             return;
+        }
+        if (DateTimeOffset.UtcNow >= _nextInformationRefresh)
+        {
+            _nextInformationRefresh = DateTimeOffset.UtcNow.AddSeconds(1);
+            _ = RefreshInformationAsync();
+            if (_metadata is not null && _lastMarkerView is { Mode: MapMode.Wvw } activeView)
+                StartSectorRead(_metadata, activeView.LocationKey);
         }
         double facing = MapCoordinateConverter.FacingDegrees(state.AvatarFront);
         _playerArrow.RenderTransform = new RotateTransform(facing);
@@ -286,25 +345,31 @@ public sealed class MapOverlayWindow : Window
             MapPoint current = MapCoordinateConverter.ToContinent(state.AvatarPosition, _metadata);
             if (current.IsValid)
             {
-                if (_lastRenderedPoint.IsValid)
+                if (_lastRenderedPoint.IsValid && _lastMarkerView is { } drawn)
                 {
-                    double scale = Math.Pow(2, _zoom - MinimapLayout.MaximumZoom);
-                    var movement = new TranslateTransform(
-                        (_lastRenderedPoint.X - current.X) * scale,
-                        (_lastRenderedPoint.Y - current.Y) * scale);
+                    double dx = (current.X - drawn.PlayerContinent.X) * drawn.PixelsPerContinentUnit;
+                    double dy = (current.Y - drawn.PlayerContinent.Y) * drawn.PixelsPerContinentUnit;
+                    bool follow = _controls.ViewMode == MapViewMode.Local;
+                    var movement = follow ? new TranslateTransform(-dx, -dy) : Transform.Identity;
                     _mapCanvas.RenderTransform = movement;
+                    _sectorLayer.RenderTransform = movement;
+                    _objectiveCanvas.RenderTransform = movement;
                     _visibleMarkerCanvas.RenderTransform = movement;
+                    PositionPlayer(drawn, facing, follow ? 0 : dx, follow ? 0 : dy);
                 }
-                _status.Text = StatusText(_metadata.Name, current, TyrianClock.GetPhase(DateTimeOffset.UtcNow));
+                _status.Text = MapStatus(_metadata.Name, current);
                 if (!locationChanged && DateTimeOffset.UtcNow < _nextTileRefresh &&
-                    !MinimapRefreshPolicy.ShouldReloadTiles(_lastRenderedPoint, current, _lastRenderedZoom, _zoom)) return;
+                    DateTimeOffset.UtcNow < _nextMetadataRefresh &&
+                    _lastRenderedZoom == _zoom && (_controls.ViewMode != MapViewMode.Local ||
+                    !MinimapRefreshPolicy.ShouldReloadTiles(_lastRenderedPoint, current, _lastRenderedZoom, _zoom, _metadata.ContinentId))) return;
             }
         }
-        StartRender(state);
+        if (DateTimeOffset.UtcNow >= _retryTilesAfter) StartRender(state);
     }
 
     private void StartRender(MumbleState state)
     {
+        if (!IsVisible || !state.IsConnected) return;
         var request = new RenderRequestKey(
             state.LocationKey,
             _zoom,
@@ -328,49 +393,93 @@ public sealed class MapOverlayWindow : Window
     {
         try
         {
-            MapMetadata? metadata = _metadata is { Id: var id } && id == state.MapId
-                ? _metadata
-                : await _metadataClient.GetMapAsync(state.MapId, token);
+            var cached = _metadata is { Id: var id } && id == state.MapId ? _metadata : null;
+            bool refreshMetadata = cached == null || DateTimeOffset.UtcNow >= _nextMetadataRefresh;
+            MapMetadata? metadata = cached;
+            if (refreshMetadata)
+            {
+                metadata = await _metadataClient.GetMapAsync(state.MapId, token) ?? cached;
+            }
             if (!_renderGenerations.IsCurrent(generation))
             {
                 return;
             }
-            if (metadata is null) { _status.Text = $"Map {state.MapId} - map image unavailable"; return; }
+            if (metadata is null)
+            {
+                _retryTilesAfter = DateTimeOffset.UtcNow.AddSeconds(15);
+                _status.Text = $"Map {state.MapId} - waiting for ArenaNet map data";
+                return;
+            }
             MapPoint point = MapCoordinateConverter.ToContinent(state.AvatarPosition, metadata);
             if (!point.IsValid) { _status.Text = $"{metadata.Name} - position unavailable"; return; }
             double facing = MapCoordinateConverter.FacingDegrees(state.AvatarFront);
             double viewWidth = Math.Max(1, _mapLayer.ActualWidth);
             double viewHeight = Math.Max(1, _mapLayer.ActualHeight);
+            var viewport = new SizeD(viewWidth, viewHeight);
+            var mode = MapModeClassifier.Classify(metadata);
+            if (!_userChoseView)
+            {
+                _controls = _controls with { ViewMode = mode == MapMode.Wvw ? MapViewMode.Zone : MapViewMode.Local };
+                _viewButton.Content = $"MAP: {_controls.ViewMode.ToString().ToUpperInvariant()}";
+            }
+            MapRectangle? overview = _controls.ViewMode switch
+            {
+                MapViewMode.Zone => metadata.ContinentRect,
+                MapViewMode.World => MinimapLayout.ContinentBounds(metadata.ContinentId),
+                _ => null
+            };
+            MapPoint? viewCenter = null;
+            if (overview is { } bounds)
+            {
+                _zoom = MinimapLayout.FitZoom(bounds, viewport, metadata.ContinentId);
+                viewCenter = new MapPoint((bounds.Min.X + bounds.Max.X) / 2, (bounds.Min.Y + bounds.Max.Y) / 2);
+            }
+            else
+            {
+                _zoom = Math.Min(_zoom, MinimapLayout.MaximumZoomFor(metadata.ContinentId));
+            }
             MinimapViewState view = MinimapLayout.Build(
                 metadata.Name,
-                MapModeClassifier.Classify(metadata),
+                mode,
                 point,
                 facing,
                 _zoom,
-                new SizeD(viewWidth, viewHeight),
+                viewport,
                 TyrianClock.GetPhase(DateTimeOffset.UtcNow),
                 metadata.ContinentId,
                 metadata.DefaultFloor,
-                state.LocationKey);
-            var images = new System.Collections.Generic.List<(TilePlacement Placement, string Path)>();
-            foreach (TilePlacement tile in view.Tiles)
-            {
-                string? path = await _tileCache.GetTilePathAsync(tile.Key, token);
-                if (path is not null) images.Add((tile, path));
-            }
-            token.ThrowIfCancellationRequested();
-            if (!_renderGenerations.IsCurrent(generation))
-            {
-                return;
-            }
+                state.LocationKey,
+                viewCenter, overview);
 
             _metadata = metadata;
             _mapId = state.MapId;
+            _metadataBuild = state.BuildId;
+            if (refreshMetadata) _nextMetadataRefresh = DateTimeOffset.UtcNow.AddMinutes(10);
+            if (mode == MapMode.Wvw)
+            {
+                if (_lastMarkerView == null)
+                {
+                    _lastMarkerView = view;
+                    _missingTiles = true;
+                    PositionPlayer(view, facing, 0, 0);
+                    DrawSectors();
+                    RenderWvwObjectives();
+                }
+                StartSectorRead(metadata, state.LocationKey);
+                _ = RefreshInformationAsync();
+            }
+            var images = await Task.WhenAll(view.Tiles.Select(async tile =>
+                (Placement: tile, Path: await _tileCache.GetTilePathAsync(tile.Key, token, state.BuildId))));
+            token.ThrowIfCancellationRequested();
+            if (!_renderGenerations.IsCurrent(generation)) return;
             _mapCanvas.Children.Clear();
             _mapCanvas.RenderTransform = Transform.Identity;
+            _sectorLayer.RenderTransform = Transform.Identity;
+            _objectiveCanvas.RenderTransform = Transform.Identity;
             _visibleMarkerCanvas.RenderTransform = Transform.Identity;
             foreach (var tile in images)
             {
+                if (tile.Path == null) continue;
                 var bitmap = new BitmapImage();
                 bitmap.BeginInit();
                 bitmap.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
@@ -378,27 +487,37 @@ public sealed class MapOverlayWindow : Window
                 bitmap.UriSource = new Uri(tile.Path, UriKind.Absolute);
                 bitmap.EndInit();
                 bitmap.Freeze();
-                var image = new Image { Source = bitmap, Width = 256, Height = 256, Stretch = Stretch.Fill, IsHitTestVisible = false };
+                var image = new Image { Source = bitmap, Width = view.TilePixels, Height = view.TilePixels, Stretch = Stretch.Fill, IsHitTestVisible = false };
                 Canvas.SetLeft(image, tile.Placement.Left);
                 Canvas.SetTop(image, tile.Placement.Top);
                 _mapCanvas.Children.Add(image);
             }
-            _playerArrow.RenderTransform = new RotateTransform(view.FacingDegrees);
+            PositionPlayer(view, view.FacingDegrees, 0, 0);
             _lastRenderedPoint = view.PlayerContinent;
             _lastRenderedZoom = view.Zoom;
-            _nextTileRefresh = DateTimeOffset.UtcNow.AddMinutes(10);
+            _missingTiles = images.Length == 0 || images.Any(tile => tile.Path == null);
+            _nextTileRefresh = _missingTiles ? DateTimeOffset.UtcNow.AddSeconds(15) : DateTimeOffset.UtcNow.AddMinutes(10);
             _lastMarkerView = view;
+            DrawSectors();
+            RenderWvwObjectives();
             RenderVisibleMarkers();
-            _status.Text = StatusText(view.MapName, view.PlayerContinent, view.TyrianPhase);
+            _status.Text = MapStatus(view.MapName, view.PlayerContinent);
         }
         catch (OperationCanceledException) { }
         catch (HttpRequestException) when (_renderGenerations.IsCurrent(generation))
         {
+            _retryTilesAfter = DateTimeOffset.UtcNow.AddSeconds(15);
             _status.Text = "Map image unavailable - cached tiles will still work";
         }
         catch (IOException) when (_renderGenerations.IsCurrent(generation))
         {
+            _retryTilesAfter = DateTimeOffset.UtcNow.AddSeconds(15);
             _status.Text = "Map cache unavailable";
+        }
+        catch (JsonException) when (_renderGenerations.IsCurrent(generation))
+        {
+            _retryTilesAfter = DateTimeOffset.UtcNow.AddSeconds(15);
+            _status.Text = "Waiting for readable map data from ArenaNet";
         }
         finally
         {
@@ -418,12 +537,83 @@ public sealed class MapOverlayWindow : Window
         _west.HorizontalAlignment = HorizontalAlignment.Left; _west.VerticalAlignment = VerticalAlignment.Center;
     }
 
+    private int MaximumLocalZoom() => MinimapLayout.MaximumZoomFor(_metadata?.ContinentId ?? 1);
+
+    private void PositionPlayer(MinimapViewState view, double facing, double dx, double dy)
+    {
+        var offset = new TranslateTransform(view.PlayerScreen.X + dx - _mapLayer.ActualWidth / 2,
+            view.PlayerScreen.Y + dy - _mapLayer.ActualHeight / 2);
+        var transform = new TransformGroup();
+        transform.Children.Add(new RotateTransform(facing));
+        transform.Children.Add(offset);
+        _playerArrow.RenderTransform = transform;
+        _selfCommanderTag.RenderTransform = offset;
+    }
+
+    private string MapStatus(string name, MapPoint point)
+    {
+        string text = StatusText(name, point, TyrianClock.GetPhase(DateTimeOffset.UtcNow));
+        if (ShowSectorOverview) return text + "  |  Current WvW sector map";
+        if (!_missingTiles) return text;
+        return text + (_sectors == null ? "  |  Terrain tiles unavailable" : "  |  Partial terrain • current sector outlines");
+    }
+
     private void CancelRender()
     {
         _renderGenerations.Cancel();
         _renderCancellation?.Cancel();
         _renderCancellation?.Dispose();
         _renderCancellation = null;
+    }
+
+    private void ClearSectors()
+    {
+        _sectorRequest?.Cancel();
+        _sectorRequest = null;
+        _sectors = null;
+        _mapCanvas.Visibility = Visibility.Visible;
+        _nextSectors = DateTimeOffset.MinValue;
+        _sectorLayer.SetView(null, null);
+    }
+
+    private void StartSectorRead(MapMetadata map, MumbleLocationKey location)
+    {
+        if (_sectorRequest != null || DateTimeOffset.UtcNow < _nextSectors) return;
+        var request = new CancellationTokenSource();
+        _sectorRequest = request;
+        _ = LoadSectorsAsync(map, location, request);
+    }
+
+    private async Task LoadSectorsAsync(MapMetadata map, MumbleLocationKey location, CancellationTokenSource request)
+    {
+        try
+        {
+            var sectors = await _sectorClient.LoadAsync(map, request.Token);
+            if (request != _sectorRequest || location != _latestMarkerState.LocationKey) return;
+            if (sectors != null) _sectors = sectors;
+            _nextSectors = DateTimeOffset.UtcNow.AddSeconds(sectors == null ? 30 : 600);
+            DrawSectors();
+        }
+        catch (Exception error) when (error is OperationCanceledException or HttpRequestException or JsonException or IOException)
+        {
+            if (request == _sectorRequest) _nextSectors = DateTimeOffset.UtcNow.AddSeconds(30);
+        }
+        finally
+        {
+            if (request == _sectorRequest) _sectorRequest = null;
+            request.Dispose();
+        }
+    }
+
+    private bool ShowSectorOverview => _controls.ViewMode == MapViewMode.Zone &&
+        _sectors is { Sectors.Count: > 0 } map && _lastMarkerView is { Mode: MapMode.Wvw } view &&
+        map.MapId == view.LocationKey.MapId;
+
+    private void DrawSectors()
+    {
+        bool show = _missingTiles || _controls.ViewMode == MapViewMode.Zone;
+        _sectorLayer.SetView(show ? _sectors : null, _lastMarkerView);
+        _mapCanvas.Visibility = ShowSectorOverview ? Visibility.Hidden : Visibility.Visible;
     }
 
     public void OpenControls()
@@ -438,11 +628,17 @@ public sealed class MapOverlayWindow : Window
 
     private void ApplyControls(MapControlSettings settings)
     {
+        bool viewChanged = _controls.ViewMode != settings.ViewMode;
+        if (viewChanged)
+        {
+            _userChoseView = true;
+            CancelRender();
+        }
         _controls = settings;
         Volatile.Write(ref _visibleMarkerSettings, settings.VisibleMarkers);
-        _zoom = MapControlSettings.ZoomFor(settings.ViewMode);
+        if (viewChanged && settings.ViewMode == MapViewMode.Local) _zoom = MaximumLocalZoom();
         _eventsButton.Content = settings.EventsEnabled ? "EVENTS ON" : "EVENTS OFF";
-        _viewButton.Content = settings.ViewMode == MapViewMode.Local ? "MAP: LOCAL" : "MAP: WORLD";
+        _viewButton.Content = $"MAP: {settings.ViewMode.ToString().ToUpperInvariant()}";
         _lastRenderedZoom = -1;
         _dailyRefreshAfter = DateTimeOffset.MinValue;
         PersistVisibleMarkerSettings(settings.VisibleMarkers);
@@ -451,6 +647,7 @@ public sealed class MapOverlayWindow : Window
             ClearVisibleMarkers("PAUSED");
         }
         _ = RefreshInformationAsync();
+        RenderWvwObjectives();
     }
 
     public void StopVisibleMarkerMirror()
@@ -638,7 +835,7 @@ public sealed class MapOverlayWindow : Window
             return;
         }
 
-        double scale = Math.Pow(2, view.Zoom - MinimapLayout.MaximumZoom);
+        double scale = view.PixelsPerContinentUnit;
         foreach (VisibleMarkerPresentationItem marker in _visibleMarkerPresentation.Markers)
         {
             if (!marker.Position.IsValid)
@@ -846,125 +1043,284 @@ public sealed class MapOverlayWindow : Window
             }));
     }
 
+    private string _dailyStatus = "";
+    private CompetitiveMapState? _drawnObjectives;
+    private MinimapViewState? _objectiveView;
+
     private async Task RefreshInformationAsync()
     {
-        bool isWvw = _metadata is not null && MapModeClassifier.Classify(_metadata) == MapMode.Wvw;
-        if (!isWvw && _competitiveState is not null)
-        {
-            _competitiveState = null;
-            _wvwAccount = null;
-            _wvwRefreshAfter = DateTimeOffset.MinValue;
-            ApplyCompetitiveTeamAppearance(CompetitiveTeam.None);
-        }
-        if (!_controls.EventsEnabled && !_controls.DailiesEnabled && !isWvw)
-        {
-            _informationPanel.Visibility = Visibility.Collapsed;
-            return;
-        }
+        if (!IsVisible || _visibleMarkerStopped || !_latestMarkerState.IsConnected) return;
+        bool isWvw = _metadata is { } map && map.Id == _latestMarkerState.MapId && MapModeClassifier.Classify(map) == MapMode.Wvw;
+        if (!isWvw && (_wvwRequest != null || _competitiveState != null || _wvwStatus.Length != 0))
+            ResetWvw();
+        RenderWvwObjectives();
 
-        var lines = new System.Collections.Generic.List<string>();
-        if (isWvw)
-        {
-            string? key = CredentialStore.Load();
-            if (string.IsNullOrWhiteSpace(key))
-            {
-                lines.Add("WORLD VS. WORLD");
-                lines.Add("Add your Guild Wars 2 API key under API & Tools to show world, rank, match, scores, and objectives.");
-            }
-            else if (_wvwLoading)
-            {
-                lines.Add("WORLD VS. WORLD");
-                lines.Add("Loading official match status...");
-            }
-            else if (DateTimeOffset.UtcNow >= _wvwRefreshAfter)
-            {
-                _wvwLoading = true;
-                _informationText.Text = string.Join(Environment.NewLine, lines);
-                _informationPanel.Visibility = Visibility.Visible;
-                try
-                {
-                    _wvwAccount = await _wvwClient.LoadAccountContextAsync(key, CancellationToken.None);
-                    _competitiveState = await _wvwClient.LoadMatchAsync(_wvwAccount, CancellationToken.None);
-                    ApplyCompetitiveTeamAppearance(_competitiveState.AssignedTeam);
-                    lines.AddRange(WvwStatusFormatter.Format(_wvwAccount, _competitiveState));
-                    _wvwRefreshAfter = DateTimeOffset.UtcNow.AddSeconds(20);
-                }
-                catch (HttpRequestException)
-                {
-                    lines.Add("WORLD VS. WORLD");
-                    lines.Add("Official match status is temporarily unavailable. Existing map data remains unchanged.");
-                    _wvwRefreshAfter = DateTimeOffset.UtcNow.AddSeconds(20);
-                }
-                catch (JsonException)
-                {
-                    lines.Add("WORLD VS. WORLD");
-                    lines.Add("ArenaNet returned match data this preview could not read.");
-                    _wvwRefreshAfter = DateTimeOffset.UtcNow.AddSeconds(20);
-                }
-                finally { _wvwLoading = false; }
-            }
-            else if (_wvwAccount is not null && _competitiveState is not null)
-            {
-                lines.AddRange(WvwStatusFormatter.Format(_wvwAccount, _competitiveState));
-            }
-        }
+        var now = DateTimeOffset.UtcNow;
+        Task wvw = isWvw && _wvwRequest == null && now >= _wvwRefreshAfter
+            ? LoadWvwAsync(_latestMarkerState.LocationKey) : Task.CompletedTask;
+        Task dailies = _controls.DailiesEnabled && !_dailyLoading && now >= _dailyRefreshAfter
+            ? LoadDailiesAsync() : Task.CompletedTask;
+        var pending = Task.WhenAll(wvw, dailies);
+        if (!pending.IsCompleted) UpdateInformationText();
+        await pending;
+        UpdateInformationText();
+    }
 
+    private void UpdateInformationText()
+    {
+        if (!IsVisible || _visibleMarkerStopped || !_latestMarkerState.IsConnected) return;
+        var sections = new System.Collections.Generic.List<string>();
+        _followTeamButton.Visibility = _wvwStatus.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        string teamLabel = _followTeamId > 0
+            ? $"Following {WvwApiClient.TeamName(_followTeamId)} · Change team" : "Follow a WvW team";
+        if (!Equals(_followTeamButton.Content, teamLabel)) _followTeamButton.Content = teamLabel;
+        if (_wvwStatus.Length != 0) sections.Add(_wvwStatus);
         if (_controls.EventsEnabled)
-        {
-            if (lines.Count > 0) lines.Add(string.Empty);
-            lines.Add("EVENTS");
-            lines.Add("Reviewed schedule entries will appear here. Live PvE instance state is not available from the public API.");
-        }
-
+            sections.Add("EVENTS\nReviewed schedule entries will appear here. Live PvE instance state is not available from the public API.");
         if (_controls.DailiesEnabled)
+            sections.Add("DAILIES\n" + _dailyStatus);
+
+        string text = string.Join("\n\n", sections);
+        if (_informationText.Text != text) _informationText.Text = text;
+        _informationPanel.Visibility = sections.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private async Task LoadDailiesAsync()
+    {
+        _dailyLoading = true;
+        try
         {
-            if (lines.Count > 0) lines.Add(string.Empty);
-            lines.Add("DAILIES");
             string? key = CredentialStore.Load();
             if (string.IsNullOrWhiteSpace(key))
             {
-                lines.Add("Add your Guild Wars 2 API key under API & Tools.");
-            }
-            else if (_dailyLoading)
-            {
-                lines.Add("Loading daily objectives...");
-            }
-            else if (DateTimeOffset.UtcNow >= _dailyRefreshAfter)
-            {
-                _dailyLoading = true;
-                _informationText.Text = string.Join(Environment.NewLine, lines);
-                _informationPanel.Visibility = Visibility.Visible;
-                try
-                {
-                    WizardVaultDaily daily = await _dailyClient.GetAsync(key, CancellationToken.None);
-                    lines[^1] = $"Daily progress: {daily.MetaCurrent}/{daily.MetaComplete}";
-                    foreach (WizardVaultObjective objective in daily.Objectives)
-                    {
-                        string mark = objective.Claimed ? "✓" : "•";
-                        lines.Add($"{mark} {objective.Title}  {objective.ProgressCurrent}/{objective.ProgressComplete}");
-                    }
-                    _dailyRefreshAfter = DateTimeOffset.UtcNow.AddMinutes(1);
-                }
-                catch (HttpRequestException)
-                {
-                    lines.Add("Daily objectives are unavailable. Check the API key permissions and connection.");
-                    _dailyRefreshAfter = DateTimeOffset.UtcNow.AddSeconds(30);
-                }
-                catch (JsonException)
-                {
-                    lines.Add("The daily response could not be read.");
-                    _dailyRefreshAfter = DateTimeOffset.UtcNow.AddSeconds(30);
-                }
-                finally { _dailyLoading = false; }
-            }
-            else
-            {
+                _dailyStatus = "Add your Guild Wars 2 API key under API & Tools.";
+                _dailyRefreshAfter = DateTimeOffset.UtcNow.AddSeconds(30);
                 return;
             }
+            if (_dailyStatus.Length == 0) _dailyStatus = "Loading daily objectives...";
+            var daily = await _dailyClient.GetAsync(key, CancellationToken.None);
+            var lines = new System.Collections.Generic.List<string> { $"Daily progress {daily.MetaCurrent}/{daily.MetaComplete}" };
+            foreach (var objective in daily.Objectives)
+                lines.Add($"{(objective.Claimed ? "✓" : "•")} {objective.Title}  {objective.ProgressCurrent}/{objective.ProgressComplete}");
+            _dailyStatus = string.Join(Environment.NewLine, lines);
+            _dailyRefreshAfter = DateTimeOffset.UtcNow.AddMinutes(1);
+        }
+        catch (Exception error) when (IsMapDataUnavailable(error))
+        {
+            _dailyStatus = "Daily objectives are unavailable. Check the API key permissions and connection.";
+            _dailyRefreshAfter = DateTimeOffset.UtcNow.AddSeconds(30);
+        }
+        finally { _dailyLoading = false; }
+    }
+
+    private async Task LoadWvwAsync(MumbleLocationKey location)
+    {
+        using var request = new CancellationTokenSource();
+        _wvwRequest = request;
+        if (_wvwStatus.Length == 0) _wvwStatus = "WORLD VS. WORLD\nLoading objectives for this map...";
+        try
+        {
+            WvwAccountContext? account = null;
+            CompetitiveMapState state;
+            if (_followTeamId > 0)
+                state = await _wvwClient.LoadMapForTeamAsync(location.MapId, _followTeamId, request.Token);
+            else
+            {
+                try
+                {
+                    string? key = CredentialStore.Load();
+                    if (!string.IsNullOrWhiteSpace(key))
+                        account = await _wvwClient.LoadAccountContextAsync(key, request.Token);
+                }
+                catch (Exception error) when (!request.IsCancellationRequested && IsMapDataUnavailable(error))
+                {
+                    // Public objective locations are available even when account lookup fails.
+                }
+                request.Token.ThrowIfCancellationRequested();
+                state = await _wvwClient.LoadMapAsync(location.MapId, account, request.Token);
+            }
+            if (!Current() || state.MapId != location.MapId) return;
+            _wvwAccount = account;
+            _competitiveState = state;
+            _wvwStatus = string.Join(Environment.NewLine, WvwStatusFormatter.Format(_wvwAccount, state));
+            ApplyCompetitiveTeamAppearance(account != null && state.HasLiveOwnership ? state.AssignedTeam : CompetitiveTeam.None);
+            RenderWvwObjectives();
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception error) when (IsMapDataUnavailable(error))
+        {
+            if (!Current()) return;
+            _competitiveState = null;
+            _wvwAccount = null;
+            _wvwStatus = "WORLD VS. WORLD\nObjective data is temporarily unavailable.";
+            ApplyCompetitiveTeamAppearance(CompetitiveTeam.None);
+            RenderWvwObjectives();
+        }
+        finally
+        {
+            if (ReferenceEquals(_wvwRequest, request))
+            {
+                _wvwRequest = null;
+                _wvwRefreshAfter = DateTimeOffset.UtcNow.AddSeconds(20);
+            }
         }
 
-        _informationText.Text = string.Join(Environment.NewLine, lines);
-        _informationPanel.Visibility = Visibility.Visible;
+        bool Current() => ReferenceEquals(_wvwRequest, request) && !request.IsCancellationRequested &&
+            IsVisible && !_visibleMarkerStopped && _latestMarkerState.IsConnected &&
+            _latestMarkerState.LocationKey == location && _metadata?.Id == location.MapId;
+    }
+
+    private static bool IsMapDataUnavailable(Exception error) => error is HttpRequestException or JsonException or
+        OperationCanceledException or InvalidOperationException or FormatException or System.Collections.Generic.KeyNotFoundException or IOException;
+
+    private async Task ShowPublicTeamMenuAsync()
+    {
+        if (_openTeamMenu is { IsOpen: true }) return;
+        var menu = new ContextMenu
+        {
+            PlacementTarget = _followTeamButton,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom
+        };
+        _openTeamMenu = menu;
+        menu.Closed += (_, _) => { if (ReferenceEquals(_openTeamMenu, menu)) _openTeamMenu = null; };
+        menu.Items.Add(TeamOption(0, "Use my account or show objective locations only"));
+        menu.Items.Add(new Separator());
+        var loading = new MenuItem { Header = "Loading public WvW matches...", IsEnabled = false };
+        menu.Items.Add(loading);
+        using var request = new CancellationTokenSource();
+        RoutedEventHandler closed = (_, _) => request.Cancel();
+        menu.Closed += closed;
+        menu.IsOpen = true;
+        try
+        {
+            var choices = await _wvwClient.LoadMatchChoicesAsync(request.Token);
+            if (!menu.IsOpen || request.IsCancellationRequested) return;
+            if (choices.Count == 0)
+            {
+                loading.Header = "No public matches available. Reopen to retry.";
+                return;
+            }
+            menu.Items.Remove(loading);
+            foreach (var choice in choices)
+                menu.Items.Add(MatchMenu(choice));
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception error) when (IsMapDataUnavailable(error))
+        {
+            loading.Header = "Public matches unavailable. Reopen to retry.";
+        }
+        finally { menu.Closed -= closed; }
+    }
+
+    private MenuItem MatchMenu(WvwMatchChoice match)
+    {
+        var item = new MenuItem { Header = match.DisplayName };
+        item.Items.Add(TeamOption(match.RedTeamId, $"Red · {match.RedTeamName}"));
+        item.Items.Add(TeamOption(match.BlueTeamId, $"Blue · {match.BlueTeamName}"));
+        item.Items.Add(TeamOption(match.GreenTeamId, $"Green · {match.GreenTeamName}"));
+        return item;
+    }
+
+    private MenuItem TeamOption(int team, string label)
+    {
+        var item = new MenuItem { Header = label, IsCheckable = true, IsChecked = _followTeamId == team };
+        item.Click += (_, _) => SelectPublicTeam(team);
+        return item;
+    }
+
+    private void SelectPublicTeam(int team)
+    {
+        if (_followTeamId == team) return;
+        _followTeamId = team;
+        try
+        {
+            var current = SettingsStore.LoadOrCreate();
+            SettingsStore.Save(current with { WvwFollowTeamId = team });
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            MessageBox.Show(this, "Citadel will follow this team for this session. The selection could not be saved.",
+                "WvW team", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        ResetWvw();
+        _ = RefreshInformationAsync();
+    }
+
+    private void ResetWvw()
+    {
+        if (_openTeamMenu is { IsOpen: true } menu) menu.IsOpen = false;
+        var previous = _wvwRequest;
+        _wvwRequest = null;
+        previous?.Cancel();
+        _wvwRefreshAfter = DateTimeOffset.MinValue;
+        _wvwAccount = null;
+        _competitiveState = null;
+        _wvwStatus = "";
+        _drawnObjectives = null;
+        _objectiveView = null;
+        _objectiveCanvas.Children.Clear();
+        _objectiveCanvas.Visibility = Visibility.Collapsed;
+        ApplyCompetitiveTeamAppearance(CompetitiveTeam.None);
+    }
+
+    private void RenderWvwObjectives()
+    {
+        if (!_controls.WvwObjectivesEnabled || _competitiveState is not { } state ||
+            _lastMarkerView is not { Mode: MapMode.Wvw } view || state.MapId != view.LocationKey.MapId ||
+            view.LocationKey != _latestMarkerState.LocationKey || !_latestMarkerState.IsConnected)
+        {
+            _objectiveCanvas.Visibility = Visibility.Collapsed;
+            return;
+        }
+        _objectiveCanvas.Visibility = Visibility.Visible;
+        if (ReferenceEquals(view, _objectiveView) && ReferenceEquals(state, _drawnObjectives)) return;
+        if (!ReferenceEquals(state, _drawnObjectives))
+        {
+            _objectiveCanvas.Children.Clear();
+            foreach (var objective in state.Objectives)
+            {
+                if (objective.MapId != 0 && objective.MapId != state.MapId) continue;
+                if (objective.Position is { IsValid: true } point)
+                    _objectiveCanvas.Children.Add(CreateObjectiveIcon(objective, point, state.HasLiveOwnership));
+            }
+            _drawnObjectives = state;
+        }
+        foreach (FrameworkElement icon in _objectiveCanvas.Children)
+        {
+            var point = (MapPoint)icon.Tag;
+            Canvas.SetLeft(icon, view.PlayerScreen.X + (point.X - view.PlayerContinent.X) * view.PixelsPerContinentUnit - icon.Width / 2);
+            Canvas.SetTop(icon, view.PlayerScreen.Y + (point.Y - view.PlayerContinent.Y) * view.PixelsPerContinentUnit - icon.Height / 2);
+        }
+        _objectiveView = view;
+    }
+
+    private static Border CreateObjectiveIcon(WvwObjectiveState objective, MapPoint position, bool live)
+    {
+        var owner = live ? objective.Owner : CompetitiveTeam.None;
+        Brush color = owner switch
+        {
+            CompetitiveTeam.Red => Brushes.Salmon,
+            CompetitiveTeam.Green => Brushes.LightGreen,
+            CompetitiveTeam.Blue => Brushes.LightSkyBlue,
+            _ => Brushes.LightGray
+        };
+        string symbol = objective.Type switch
+        {
+            "Camp" => "C", "Tower" => "T", "Keep" => "K", "Castle" => "Cs", "Ruins" => "R",
+            "Spawn" => "S", "Mercenary" => "M", "Resource" => "Su", _ => "•"
+        };
+        string ownership = !live ? "Ownership unavailable" : owner == CompetitiveTeam.None ? "Neutral" : WvwStatusFormatter.TeamName(owner);
+        var label = MakeText(symbol, 10, color, FontWeights.Bold);
+        label.HorizontalAlignment = HorizontalAlignment.Center;
+        label.VerticalAlignment = VerticalAlignment.Center;
+        return new Border
+        {
+            Width = 19, Height = 17,
+            CornerRadius = new CornerRadius(objective.Type is "Camp" or "Ruins" ? 8 : 2),
+            BorderBrush = color, Background = Brushes.Black, BorderThickness = new Thickness(1),
+            Child = label, Tag = position,
+            ToolTip = $"{objective.Name} ({objective.Type})\n{ownership}"
+        };
     }
 
     private void ApplyCompetitiveTeamAppearance(CompetitiveTeam team)

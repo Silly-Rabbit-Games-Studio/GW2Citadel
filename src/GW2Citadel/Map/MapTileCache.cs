@@ -21,11 +21,11 @@ public sealed class MapTileCache
         _root = Path.GetFullPath(root ?? throw new ArgumentNullException(nameof(root)));
     }
 
-    public async Task<string?> GetTilePathAsync(MapTileKey key, CancellationToken token)
+    public async Task<string?> GetTilePathAsync(MapTileKey key, CancellationToken token, uint gameBuild = 0)
     {
         if (!key.IsValid) return null;
         token.ThrowIfCancellationRequested();
-        string path = GetPath(key);
+        string path = GetPath(key, gameBuild);
         if (IsFreshCachedJpeg(path))
         {
             File.SetLastAccessTimeUtc(path, DateTime.UtcNow);
@@ -68,6 +68,10 @@ public sealed class MapTileCache
         {
             return IsCachedJpeg(path) ? path : null;
         }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return IsCachedJpeg(path) ? path : null;
+        }
         catch (IOException)
         {
             return IsCachedJpeg(path) ? path : null;
@@ -101,7 +105,11 @@ public sealed class MapTileCache
         return Task.CompletedTask;
     }
 
-    private string GetPath(MapTileKey key) => Path.Combine(_root, key.ContinentId.ToString(), key.Floor.ToString(), key.Zoom.ToString(), key.X.ToString(), $"{key.Y}.jpg");
+    private string GetPath(MapTileKey key, uint gameBuild)
+    {
+        string root = gameBuild == 0 ? _root : Path.Combine(_root, $"build-{gameBuild}");
+        return Path.Combine(root, key.ContinentId.ToString(), key.Floor.ToString(), key.Zoom.ToString(), key.X.ToString(), $"{key.Y}.jpg");
+    }
 
     private static bool IsFreshCachedJpeg(string path) =>
         IsCachedJpeg(path) && DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < MaximumTileAge;

@@ -14,14 +14,17 @@ public sealed record VisibleCombatEntry(string Skill, string Target, long Amount
     public bool IsSelfHeal { get; init; }
 }
 
+public readonly record struct CombatChatFrame(int ReadableLines, int RecognizedLines, bool IsBaseline);
+
 public sealed class VisibleCombatChatParser
 {
     private const int HistoryLimit = 256;
-    private const string Amount = @"(?<amount>[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)";
+    // GW2 prints integer amounts. Windows OCR can read a small comma as a period.
+    private const string Amount = @"(?<amount>[0-9]{1,3}(?:\s*,\s*[0-9]{3})+|[0-9]{1,3}(?:\s*\.\s*[0-9]{3})+|[0-9]+)";
     private const string Actor = @"(?<actor>[\p{L}\p{N}][\p{L}\p{M}\p{N} '\-.,()\[\]]{0,95}?)";
     private const string Skill = @"(?:\[(?<skill>[^\[\]]{1,96})\]|(?<skill>[\p{L}\p{N}][\p{L}\p{M}\p{N} '\-!(),:]{0,95}?))";
     private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
-    private static readonly Regex Timestamp = new(@"^\[(?<time>\d{1,2}:\d{2}(?::\d{2})?(?: ?[AP]M)?)\]\s*", Options);
+    private static readonly Regex Timestamp = new(@"^(?:\[\s*)?(?<time>[0-9]{1,2}\s*:\s*[0-9]{2}(?:\s*:\s*[0-9]{2})?(?:\s*[AP]M)?)(?:\s*\]\s*|\s+)", Options);
     private static readonly Regex Spaces = new(@"\s+");
     private static readonly Regex Outgoing = new(@"^You (?<crit>critically )?hit " + Actor + " for " + Amount + " using " + Skill + @"\s*\.?$", Options);
     private static readonly Regex SkillFirst = new(@"^Your " + Skill + " (?<crit>critically )?hits " + Actor + " for " + Amount + @"\s*\.?$", Options);
@@ -31,30 +34,28 @@ public sealed class VisibleCombatChatParser
 
     private readonly List<ChatRow> history = new();
     private bool hasBaseline;
+    public CombatChatFrame LastFrame { get; private set; }
 
     public void Reset()
     {
         history.Clear();
         hasBaseline = false;
+        LastFrame = default;
     }
 
     public IReadOnlyList<VisibleCombatEntry> Observe(IEnumerable<string> visibleLines)
     {
-        var rows = ReadRows(visibleLines, out bool sawText);
-        if (rows.Count == 0)
+        var rows = ReadRows(visibleLines, out int readableLines);
+        LastFrame = new CombatChatFrame(readableLines, rows.Count, !hasBaseline);
+        if (!hasBaseline)
         {
-            // A faded or temporarily obscured chat box must not replay events when it reappears.
-            hasBaseline |= sawText;
-            return Array.Empty<VisibleCombatEntry>();
-        }
-
-        if (!hasBaseline || history.Count == 0)
-        {
-            bool wasEmpty = hasBaseline;
             Remember(rows);
             hasBaseline = true;
-            return wasEmpty ? rows.Select(row => row.Entry).ToArray() : Array.Empty<VisibleCombatEntry>();
+            return Array.Empty<VisibleCombatEntry>();
         }
+        // Keep history through a faded or temporarily obscured chat box.
+        if (rows.Count == 0)
+            return Array.Empty<VisibleCombatEntry>();
 
         // A cropped or scrolled-back view can be wholly contained in recent history.
         for (int start = history.Count - rows.Count; start >= 0; start--)
@@ -72,10 +73,11 @@ public sealed class VisibleCombatChatParser
             return appended.Select(row => row.Entry).ToArray();
         }
 
-        // With no common line, a tab change and a screenful of new events are indistinguishable.
-        history.Clear();
-        Remember(rows);
-        return Array.Empty<VisibleCombatEntry>();
+        // A short chat area can replace every row between two captures. Only emit entries
+        // absent from recent history, so a fading box or scrolling back cannot replay them.
+        var unseen = rows.Where(row => !history.Contains(row)).ToList();
+        Remember(unseen);
+        return unseen.Select(row => row.Entry).ToArray();
     }
 
     private bool Matches(int start, List<ChatRow> rows, int count)
@@ -95,9 +97,9 @@ public sealed class VisibleCombatChatParser
             history.RemoveRange(0, history.Count - HistoryLimit);
     }
 
-    private static List<ChatRow> ReadRows(IEnumerable<string> visibleLines, out bool sawText)
+    private static List<ChatRow> ReadRows(IEnumerable<string> visibleLines, out int readableLines)
     {
-        sawText = false;
+        readableLines = 0;
         var rows = new List<ChatRow>();
         string pending = "";
         string time = "";
@@ -110,14 +112,14 @@ public sealed class VisibleCombatChatParser
                 continue;
             }
             string line = Spaces.Replace(raw.Trim().Replace('’', '\''), " ");
-            sawText = true;
+            readableLines++;
             var stamp = Timestamp.Match(line);
             if (stamp.Success)
                 line = line.Substring(stamp.Length);
             if (EntryStart.IsMatch(line))
             {
                 pending = line;
-                time = stamp.Groups["time"].Value;
+                time = stamp.Groups["time"].Value.Replace(" ", "").ToUpperInvariant();
                 lineCount = 1;
             }
             else if (pending.Length > 0 && !stamp.Success && lineCount < 3)
@@ -140,7 +142,8 @@ public sealed class VisibleCombatChatParser
                 match = SelfHeal.Match(pending);
             if (!match.Success)
                 continue;
-            if (long.TryParse(match.Groups["amount"].Value, NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out long amount) && amount > 0)
+            string amountText = match.Groups["amount"].Value.Replace(" ", "").Replace('.', ',');
+            if (long.TryParse(amountText, NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out long amount) && amount > 0)
             {
                 var entry = new VisibleCombatEntry(match.Groups["skill"].Value.Trim(), match.Groups["actor"].Value, amount)
                 {

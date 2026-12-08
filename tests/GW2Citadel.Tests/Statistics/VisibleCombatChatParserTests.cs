@@ -52,15 +52,63 @@ public sealed class VisibleCombatChatParserTests
     }
 
     [Fact]
-    public void UnrelatedNewViewAndFirstViewAfterResetEstablishBaselines()
+    public void ReplacingTheOnlyVisibleLineCountsNewHitsAndSkipsKnownLines()
+    {
+        var parser = new VisibleCombatChatParser();
+        Assert.Empty(parser.Observe([]));
+        Assert.Equal(new CombatChatFrame(0, 0, true), parser.LastFrame);
+        Assert.Single(parser.Observe([Outgoing]));
+        Assert.True(Assert.Single(parser.Observe([Incoming])).IsIncoming);
+        Assert.Equal(new CombatChatFrame(1, 1, false), parser.LastFrame);
+        Assert.Empty(parser.Observe([]));
+        Assert.Empty(parser.Observe([Outgoing]));
+        Assert.Single(parser.Observe([Repeated]));
+        Assert.Empty(parser.Observe([Repeated]));
+    }
+
+    [Fact]
+    public void ResetUsesTheFirstCaptureAsABaselineAndReportsWhatItRecognized()
     {
         var parser = new VisibleCombatChatParser();
         parser.Observe([Outgoing]);
-        Assert.Empty(parser.Observe([Incoming]));
-        Assert.Single(parser.Observe([Incoming, Repeated]));
         parser.Reset();
+        Assert.Empty(parser.Observe(["Combat", Incoming, Repeated, " "]));
+        Assert.Equal(new CombatChatFrame(3, 2, true), parser.LastFrame);
+        Assert.Empty(parser.Observe([Repeated]));
+        Assert.Empty(parser.Observe(["Combat", "other text"]));
+        Assert.Equal(new CombatChatFrame(2, 0, false), parser.LastFrame);
+    }
+
+    [Fact]
+    public void ReplacedPageCountsVisibleNewRowsAndRemembersPastFramesThroughFades()
+    {
+        var parser = new VisibleCombatChatParser();
+        parser.Observe([Outgoing, Repeated]);
+        const string heal = "[12:09] You heal yourself for 133 using [Regeneration].";
+        Assert.Equal(3, parser.Observe([Incoming, heal, heal]).Count);
         Assert.Empty(parser.Observe([]));
-        Assert.Empty(parser.Observe([Incoming, Repeated]));
+        Assert.Empty(parser.Observe([Outgoing, Repeated]));
+        Assert.Empty(parser.Observe([Incoming, heal, heal]));
+    }
+
+    [Fact]
+    public void AcceptsOcrSpacingInsideTimestampsAndGroupedNumbers()
+    {
+        var parser = new VisibleCombatChatParser();
+        parser.Observe([]);
+        string text = "[ 13 : 24 ] You critically hit Rabbit for 181, 798 using [ Ricochet ] .";
+        var hit = Assert.Single(parser.Observe([text]));
+        Assert.Equal(new VisibleCombatEntry("Ricochet", "Rabbit", 181798) { IsCritical = true }, hit);
+        Assert.Empty(parser.Observe(["13:24 " + Outgoing]));
+    }
+
+    [Fact]
+    public void TreatsAConsistentlyDottedGroupOfThreeAsOcrOfAnIntegerSeparator()
+    {
+        var parser = new VisibleCombatChatParser();
+        parser.Observe([]);
+        Assert.Equal(1234, Assert.Single(parser.Observe(["You hit Rabbit for 1.234 using [Ricochet]."])).Amount);
+        Assert.Empty(parser.Observe(["You hit Rabbit for 1,234 using [Ricochet]."]));
     }
 
     [Fact]
@@ -78,6 +126,9 @@ public sealed class VisibleCombatChatParserTests
 
     [Theory]
     [InlineData("You hit Crimson Moa for 12,34 using [Ricochet].")]
+    [InlineData("You hit Crimson Moa for 1.5 using [Ricochet].")]
+    [InlineData("You hit Crimson Moa for 1.23 using [Ricochet].")]
+    [InlineData("You hit Crimson Moa for 1,234.567 using [Ricochet].")]
     [InlineData("You hit Crimson Moa for 0 using [Ricochet].")]
     [InlineData("You hit Crimson Moa for 9999999999999999999999999 using [Ricochet].")]
     [InlineData("[Map] Player: You hit Crimson Moa for 141 using [Ricochet].")]

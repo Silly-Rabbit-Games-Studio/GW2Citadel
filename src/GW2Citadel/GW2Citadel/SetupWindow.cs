@@ -62,7 +62,7 @@ public sealed class SetupWindow : Window
 	public SetupWindow(UpdateNotificationMonitor? updateNotifications = null)
 	{
 		_updateNotifications = updateNotifications;
-		base.Title = "GW2Citadel Optional Add-ons";
+		base.Title = $"GW2Citadel {typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion}";
 		base.Width = 650.0;
 		base.Height = 680.0;
 		base.Background = new SolidColorBrush(Color.FromRgb(22, 28, 37));
@@ -91,14 +91,14 @@ public sealed class SetupWindow : Window
 		};
 		stackPanel.Children.Add(new TextBlock
 		{
-			Text = $"GW2Citadel {typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion} PERSONAL preview",
+			Text = "Optional add-ons",
 			Foreground = new SolidColorBrush(Color.FromRgb(230, 185, 92)),
 			FontWeight = FontWeights.Bold,
 			FontSize = 18.0
 		});
 		stackPanel.Children.Add(new TextBlock
 		{
-			Text = "PERSONAL runs on Windows x64 with the .NET 9 Desktop Runtime (x64). Use MORE > PERSONAL COMBAT METER to read your English combat chat. It works with arcDPS uninstalled. The file check below is for optional add-ons. Legacy extension statistics require both official arcDPS and a compatible GW2Citadel extension.",
+			Text = "GW2Citadel runs on Windows x64 with the .NET 9 Desktop Runtime (x64). Use MORE > COMBAT METER to count your character's damage and self-healing from English combat chat. The meter works with arcDPS uninstalled. Legacy extension statistics require both official arcDPS and a compatible GW2Citadel extension.",
 			Foreground = new SolidColorBrush(Color.FromRgb(190, 200, 212)),
 			TextWrapping = TextWrapping.Wrap,
 			Margin = new Thickness(0.0, 8.0, 0.0, 10.0)
@@ -301,6 +301,20 @@ public sealed class SetupWindow : Window
 
 	private static string DetectGameFolder()
 	{
+		var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		foreach (Process game in Process.GetProcessesByName("Gw2-64"))
+		{
+			using (game)
+			{
+				try
+				{
+					string? folder = Path.GetDirectoryName(game.MainModule?.FileName);
+					if (folder != null && File.Exists(Path.Combine(folder, "Gw2-64.exe"))) folders.Add(folder);
+				}
+				catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+			}
+		}
+		if (folders.Count > 0) return folders.Count == 1 ? folders.First() : string.Empty;
 		return new string[3] { "G:\\Guild wars 2", "C:\\Program Files\\Guild Wars 2", "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Guild Wars 2" }.FirstOrDefault((string path) => File.Exists(Path.Combine(path, "Gw2-64.exe"))) ?? string.Empty;
 	}
 }

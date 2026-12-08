@@ -8,7 +8,8 @@ public static class WvwMatchResolver
     public static CompetitiveMapState Resolve(
         int accountWorldId,
         WvwMatchDocument document,
-        DateTimeOffset updatedAt)
+        DateTimeOffset updatedAt,
+        int mapId = 0)
     {
         CompetitiveTeam team = document.Worlds.Red.Contains(accountWorldId)
             ? CompetitiveTeam.Red
@@ -17,13 +18,19 @@ public static class WvwMatchResolver
                 : document.Worlds.Blue.Contains(accountWorldId)
                     ? CompetitiveTeam.Blue
                     : CompetitiveTeam.None;
+        var map = document.Maps.FirstOrDefault(candidate => candidate.Id == mapId);
         return new CompetitiveMapState(
             MapMode.Wvw,
-            document.Id,
+            team == CompetitiveTeam.None ? "" : document.Id,
             team,
-            document.Scores,
-            document.Objectives,
+            team == CompetitiveTeam.None ? new WvwTeamScores(0, 0, 0) : document.Scores,
+            team != CompetitiveTeam.None && map is not null ? map.Objectives : [],
             updatedAt,
-            team == CompetitiveTeam.None ? "NOT ASSIGNED" : "WVW API READY");
+            team == CompetitiveTeam.None ? "Current WvW team is not in this match." : "WVW API READY")
+        {
+            MapId = mapId,
+            FollowedTeamId = accountWorldId,
+            HasLiveOwnership = team != CompetitiveTeam.None && map is not null
+        };
     }
 }

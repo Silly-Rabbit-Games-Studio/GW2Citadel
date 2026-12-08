@@ -26,6 +26,7 @@ public sealed record CitadelSettings
     public string Profile { get; init; }
     public ColumnDetailLevel ColumnDetail { get; init; }
     public CombatChatRegion? PersonalChatRegion { get; init; }
+    public int WvwFollowTeamId { get; init; }
     public VisibleMarkerSettings VisibleMarkers
     {
         get => _visibleMarkers ?? new VisibleMarkerSettings();

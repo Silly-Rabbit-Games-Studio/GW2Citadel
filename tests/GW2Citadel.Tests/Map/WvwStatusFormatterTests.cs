@@ -21,7 +21,7 @@ public sealed class WvwStatusFormatterTests
                 new WvwObjectiveState("3", "Keep", CompetitiveTeam.Red)
             ],
             DateTimeOffset.UtcNow,
-            "READY");
+            "READY") { MapId = 38, HasLiveOwnership = true, FollowedTeamId = 11009 };
 
         string text = string.Join("\n", WvwStatusFormatter.Format(account, state));
 

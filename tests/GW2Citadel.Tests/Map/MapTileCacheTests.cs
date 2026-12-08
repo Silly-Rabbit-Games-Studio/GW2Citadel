@@ -41,6 +41,20 @@ public sealed class MapTileCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task NewGameBuildRequestsItsOwnTilesEvenWhenPreviousBuildIsFresh()
+    {
+        var handler = new CountingHandler(JpegBytes());
+        using var http = new HttpClient(handler);
+        var cache = new MapTileCache(http, _root);
+        var tile = new MapTileKey(2, 3, 5, 15, 12);
+        var previous = await cache.GetTilePathAsync(tile, CancellationToken.None, 100);
+        var current = await cache.GetTilePathAsync(tile, CancellationToken.None, 101);
+        Assert.NotNull(current);
+        Assert.NotEqual(previous, current);
+        Assert.Equal(2, handler.RequestCount);
+    }
+
+    [Fact]
     public async Task OldTilesAreRefreshed()
     {
         var handler = new CountingHandler(JpegBytes());

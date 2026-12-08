@@ -2,7 +2,7 @@ using System;
 using System.CodeDom.Compiler;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -41,6 +41,12 @@ public class OverlayWindow : Window, IComponentConnector
 
 	private UpdateStatusWindow _updateStatus = null!;
 
+	private StudioUpdateService? _studioUpdates;
+	private StudioUpdateWindow? _studioUpdateWindow;
+	private TextBlock? _versionLabel;
+	internal static readonly string InstalledVersion = typeof(App).Assembly
+		.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
+
 	private CitadelSettings _settings = new CitadelSettings();
 
 	private bool _stayOnTop = true;
@@ -68,9 +74,15 @@ public class OverlayWindow : Window, IComponentConnector
 
 	private async void OnLoaded(object sender, RoutedEventArgs e)
 	{
-		UpdateVersionLabel(this);
+		_studioUpdates = (Application.Current as App)?.StudioUpdates;
+		if (_studioUpdates != null)
+			_studioUpdates.Changed += StudioUpdateChanged;
+		_versionLabel = FindVersionLabel(this);
+		if (_versionLabel != null)
+			_versionLabel.MouseLeftButtonDown += OpenReadyUpdate;
+		RefreshVersionLabel();
 		_settings = SettingsStore.LoadOrCreate();
-		_map = new MapOverlayWindow(24.0, 100.0, _settings.VisibleMarkers);
+		_map = new MapOverlayWindow(24.0, 100.0, _settings.VisibleMarkers, _settings.WvwFollowTeamId);
 		_updateStatus = new UpdateStatusWindow(_updateNotifications);
 		_updateStatus.AttachBelow(_map);
 		_updateStatus.Show();
@@ -78,7 +90,7 @@ public class OverlayWindow : Window, IComponentConnector
 		_statistics.Personal.RestoreRegion(_settings.PersonalChatRegion);
 		_statistics.Personal.RegionSelected += region =>
 		{
-			_settings = _settings with { PersonalChatRegion = region };
+			_settings = SettingsStore.LoadOrCreate() with { PersonalChatRegion = region };
 			SettingsStore.Save(_settings);
 		};
 		_statistics.Select(StatisticsTab.Personal);
@@ -131,17 +143,38 @@ public class OverlayWindow : Window, IComponentConnector
 		}
 	}
 
-	private static void UpdateVersionLabel(DependencyObject node)
+	private static TextBlock? FindVersionLabel(DependencyObject node)
 	{
 		if (node is TextBlock text && text.Text.StartsWith("GW2 CITADEL v", StringComparison.OrdinalIgnoreCase))
-		{
-			string version = typeof(App).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
-				.OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
-				.FirstOrDefault()?.InformationalVersion ?? "unknown";
-			text.Text = $"GW2 CITADEL v{version}";
-		}
+			return text;
 		for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
-			UpdateVersionLabel(VisualTreeHelper.GetChild(node, i));
+			if (FindVersionLabel(VisualTreeHelper.GetChild(node, i)) is TextBlock label)
+				return label;
+		return null;
+	}
+
+	private void StudioUpdateChanged()
+	{
+		if (!Dispatcher.HasShutdownStarted)
+			Dispatcher.BeginInvoke(new Action(RefreshVersionLabel));
+	}
+
+	private void RefreshVersionLabel()
+	{
+		if (_versionLabel == null)
+			return;
+		string? ready = _studioUpdates?.ReadyVersion;
+		_versionLabel.Text = ready == null ? $"GW2 CITADEL v{InstalledVersion}" : $"UPDATE v{ready}";
+		_versionLabel.ToolTip = ready == null ? null : $"Open the update to v{ready}. Installed version: {InstalledVersion}.";
+		_versionLabel.Cursor = ready == null ? null : Cursors.Hand;
+	}
+
+	private void OpenReadyUpdate(object sender, MouseButtonEventArgs e)
+	{
+		if (_studioUpdates?.ReadyVersion == null)
+			return;
+		e.Handled = true;
+		OpenStudioUpdates();
 	}
 
 	private static void Toggle(Window panel)
@@ -173,9 +206,9 @@ public class OverlayWindow : Window, IComponentConnector
 			Toggle(_map);
 		}));
 		contextMenu.Items.Add(MakeActionItem("MAP EVENTS & LAYERS", _map.OpenControls));
-		contextMenu.Items.Add(MakeActionItem("SWITCH LOCAL / WORLD MAP", _map.ToggleMapView));
+		contextMenu.Items.Add(MakeActionItem("SWITCH LOCAL / ZONE / WORLD MAP", _map.ToggleMapView));
 		contextMenu.Items.Add(new Separator());
-		contextMenu.Items.Add(MakeStatisticsItem("PERSONAL COMBAT METER", StatisticsTab.Personal));
+		contextMenu.Items.Add(MakeStatisticsItem("COMBAT METER", StatisticsTab.Personal));
 		contextMenu.Items.Add(MakeStatisticsItem("ARCDPS / EXTENSION", StatisticsTab.Combat));
 		contextMenu.Items.Add(MakeStatisticsItem("HEALING", StatisticsTab.Healing));
 		contextMenu.Items.Add(MakeStatisticsItem("BOONS", StatisticsTab.Boons));
@@ -192,6 +225,7 @@ public class OverlayWindow : Window, IComponentConnector
 		{
 			OpenSetup(sender, e);
 		}));
+		contextMenu.Items.Add(MakeActionItem("APP UPDATES", OpenStudioUpdates));
 		contextMenu.Items.Add(new Separator());
 		contextMenu.Items.Add(MakeActionItem("RESET ENCOUNTER", _statistics.ResetEncounter));
 		contextMenu.Items.Add(MakeActionItem("CLEAR REAL TIME FEED", _statistics.ClearRealTimeFeed));
@@ -217,7 +251,7 @@ public class OverlayWindow : Window, IComponentConnector
 			var level = (ColumnDetailLevel)(int)Math.Round(slider.Value);
 			label.Text = $"COLUMN DETAIL: {level.ToString().ToUpperInvariant()}";
 			_statistics.SetColumnDetail(level);
-			_settings = _settings with { ColumnDetail = level };
+			_settings = SettingsStore.LoadOrCreate() with { ColumnDetail = level };
 			SettingsStore.Save(_settings);
 		}
 		slider.ValueChanged += delegate { ApplyLevel(); };
@@ -252,7 +286,7 @@ public class OverlayWindow : Window, IComponentConnector
 			Placement = PlacementMode.Bottom,
 			Items =
 			{
-				(object)MakeStatisticsItem("PERSONAL COMBAT METER", StatisticsTab.Personal),
+			(object)MakeStatisticsItem("COMBAT METER", StatisticsTab.Personal),
 				(object)MakeStatisticsItem("ARCDPS / EXTENSION", StatisticsTab.Combat),
 				(object)MakeStatisticsItem("HEALING", StatisticsTab.Healing),
 				(object)MakeStatisticsItem("BOONS", StatisticsTab.Boons),
@@ -334,6 +368,22 @@ public class OverlayWindow : Window, IComponentConnector
 		setupWindow.Show();
 	}
 
+	private void OpenStudioUpdates()
+	{
+		if (_studioUpdateWindow == null && Application.Current is App app)
+		{
+			_studioUpdateWindow = new StudioUpdateWindow(_studioUpdates, app.RestartIntoStudioUpdate)
+			{
+				Owner = this,
+				Topmost = _stayOnTop,
+				WindowStartupLocation = WindowStartupLocation.CenterOwner
+			};
+			_studioUpdateWindow.Closed += (_, _) => _studioUpdateWindow = null;
+			_studioUpdateWindow.Show();
+		}
+		_studioUpdateWindow?.Activate();
+	}
+
 	private void OpenEfficiency(object sender, RoutedEventArgs e)
 	{
 		EfficiencyWindow efficiencyWindow = new EfficiencyWindow();
@@ -363,6 +413,8 @@ public class OverlayWindow : Window, IComponentConnector
 		{
 			panels[i].Topmost = _stayOnTop;
 		}
+		if (_studioUpdateWindow != null)
+			_studioUpdateWindow.Topmost = _stayOnTop;
 		TopmostButton.Content = (_stayOnTop ? "TOP" : "SHOW");
 		TopmostButton.ToolTip = (_stayOnTop ? "Place GW2Citadel behind Guild Wars 2." : "Bring GW2Citadel back on top of Guild Wars 2.");
 	}
@@ -406,6 +458,8 @@ public class OverlayWindow : Window, IComponentConnector
 	private void OnClosing(object? sender, CancelEventArgs e)
 	{
 		_shutdown.Cancel();
+		if (_studioUpdates != null)
+			_studioUpdates.Changed -= StudioUpdateChanged;
 		if (_map != null)
 		{
 			_map.StopVisibleMarkerMirror();

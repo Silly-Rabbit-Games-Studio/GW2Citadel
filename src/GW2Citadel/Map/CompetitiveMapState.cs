@@ -15,13 +15,21 @@ public sealed record WvwObjectiveState(
     string Type,
     CompetitiveTeam Owner,
     DateTimeOffset? LastFlipped = null,
-    string GuildId = "");
+    string GuildId = "")
+{
+    public int MapId { get; init; }
+    public string Name { get; init; } = Id;
+    public MapPoint? Position { get; init; }
+    public bool IsLabelPosition { get; init; }
+}
+
+public sealed record WvwMatchMap(int Id, IReadOnlyList<WvwObjectiveState> Objectives);
 
 public sealed record WvwMatchDocument(
     string Id,
     WvwTeamWorlds Worlds,
     WvwTeamScores Scores,
-    IReadOnlyList<WvwObjectiveState> Objectives);
+    IReadOnlyList<WvwMatchMap> Maps);
 
 public sealed record CompetitiveMapState(
     MapMode Mode,
@@ -30,4 +38,9 @@ public sealed record CompetitiveMapState(
     WvwTeamScores Scores,
     IReadOnlyList<WvwObjectiveState> Objectives,
     DateTimeOffset LastUpdated,
-    string Status);
+    string Status)
+{
+    public int MapId { get; init; }
+    public bool HasLiveOwnership { get; init; }
+    public int FollowedTeamId { get; init; }
+}

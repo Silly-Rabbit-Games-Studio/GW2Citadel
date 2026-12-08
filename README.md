@@ -2,13 +2,17 @@
 
 GW2Citadel is a lightweight Windows companion overlay for Guild Wars 2. It combines combat statistics, navigation, maps, guides, account tools, and privacy-conscious visible-marker support in a compact interface. It does not automate gameplay, control a character, read undocumented game memory, alter network traffic, or bypass Guild Wars 2 protections.
 
-## 0.2.9.5 PERSONAL preview
+## GW2Citadel 0.2.9.6 for Windows
 
-The built-in **PERSONAL** meter works with arcDPS uninstalled. It reads new lines in a selected area of your English combat chat to count outgoing damage, incoming damage, hits and self-healing. Mumble Link provides fight timing. Totals refresh every 30 seconds. [Use the built-in Personal Combat Meter](docs/personal-meter.md).
+1. Download **GW2Citadel-0.2.9.6-win-x64.zip** from the [studio release page](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/tag/v0.2.9.6). Install the Microsoft .NET 9 Desktop Runtime for Windows x64 if the app requests it.
+2. Extract the entire ZIP into a writable folder, close older copies of Citadel, and run `GW2Citadel.exe` from the extracted folder.
+3. For combat statistics, open **MORE > COMBAT METER** and select the full message area of an English combat chat tab. The meter counts your visible strikes and self-heals independently of arcDPS. [Combat Meter setup](docs/personal-meter.md).
+4. In WvW, **Zone** fits the active borderland. Choose **Follow a WvW team** to see objective owners from a public match without an account API key. [WvW map controls](docs/wvw-map.md).
+5. **MORE > APP UPDATES** shows the installed version and checks the studio's latest Windows release. Starting with 0.2.9.6, GW2Citadel checks automatically on launch and every ten minutes while open. When a newer release is ready, one click restarts the companion. Guild Wars 2 can stay open.
 
-1. Use Windows x64 and install the **.NET 9 Desktop Runtime (x64)**. English text recognition must be available in Windows to read combat chat.
-2. Extract the entire 0.2.9.5 PERSONAL preview ZIP into a writable folder. When downloading a release, use the official project and compare its published SHA-256 with the ZIP. [Official releases](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases).
-3. Run `GW2Citadel.exe` from the extracted folder. Open **MORE > PERSONAL COMBAT METER**, choose the combat chat text area, then return to the game.
+### How app updates work
+
+GW2Citadel downloads the latest stable companion ZIP from this repository, checks its size and SHA-256 against GitHub's release metadata, and verifies the extracted files and version. It saves the new copy beside previous versions under your Windows account. When you approve the restart, the new copy opens and updates the **GW2Citadel** Start menu shortcut. Use that shortcut next time. An older portable EXE still starts its own version. Users on 0.2.9.5 or earlier need to download 0.2.9.6 once.
 
 ## Optional legacy combat extension and companion features
 
@@ -21,17 +25,17 @@ The built-in **PERSONAL** meter works with arcDPS uninstalled. It reads new line
 - Patcher 2 fail-closed compatibility decisions, transactional legacy-provider migration, rollback, update notifications, and explicit confirmation before an official arcDPS replacement.
 - Updater compatibility notice now auto-hides **Compatibility Pending** after 18 seconds if no durable install/rollback result appears, reducing screen clutter while keeping alerts available in the event log and for action-required paths.
 
-The legacy statistics tabs depend on data delivered by the compatible extension. PERSONAL operates independently.
+The legacy statistics tabs depend on data delivered by the compatible extension. Combat Meter operates independently.
 
 ## Set up optional extension statistics
 
 For the legacy **ARC DAMAGE**, **BOONS**, **NPCS**, **SIEGE** and **REAL TIME** tabs, install official arcDPS following the publisher's instructions and use a version of `arcdps_gw2citadel.dll` verified for your game build. The optional add-on check helps you inspect these files. [Official arcDPS downloads](https://www.deltaconnected.com/arcdps/x64).
 
-ArcDPS Healing Stats is a separate optional in-game display. The legacy extension does not supply healing events to the companion's **HEALING** tab. Use **PERSONAL** for your character's observed self-healing.
+ArcDPS Healing Stats is a separate optional in-game display. The legacy extension does not supply healing events to the companion's **HEALING** tab. Use **Combat Meter** for your character's observed self-healing.
 
 If a legacy layout is detected, **Simplify installation** shows the exact superseded bridge, boon-table, and Extras files it will back up and disable. It preserves `arcdps_healing_stats.dll` and `arcdps_healing_stats.ini`. The migration does not touch official `d3d11.dll`, writes a recovery journal before changes, validates the owned extension, and rolls back on failure. Close Guild Wars 2, its launcher, and GW2Citadel before migration or update installation.
 
-## Signed updates and compatibility
+## Legacy add-on patching and compatibility
 
 Patcher 2 uses the official project over HTTPS. Before trusting an owned-file URL, hash, size, target, or build range, it verifies a detached ECDSA P-256/SHA-256 manifest signature using the bundled `trust\patcher2-signing-public.cer` and its pinned certificate hash. [Official project](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel).
 
@@ -41,9 +45,9 @@ Owned updates are staged only after fixed-origin, signature, exact SHA-256, exac
 
 Official arcDPS remains separate from owned assets. The updater can observe deltaConnected's official version and MD5 metadata, but MD5 detects change only and never authorizes installation. A replacement requires a complete official download, SHA-256 verification, published compatibility evidence, the closed-process gate, and the visible **Install verified arcDPS update** confirmation. A changed or replayed approval is rejected.
 
-For an unknown Guild Wars 2 build, the optional extension can show a compatibility notice. The patcher journals a request to disable the installed `arcdps_gw2citadel.dll` after Guild Wars 2, its launcher, and GW2Citadel have closed. A later verified build can re-enable it. PERSONAL continues to use visible chat independently of that compatibility check.
+For an unknown Guild Wars 2 build, the optional extension can show a compatibility notice. The patcher journals a request to disable the installed `arcdps_gw2citadel.dll` after Guild Wars 2, its launcher, and GW2Citadel have closed. A later verified build can re-enable it. Combat Meter continues to use visible chat independently of that compatibility check.
 
-The updater checks at startup and every 30 seconds while the companion is running. It skips a check if the previous one is still active. An update can be installed once compatible signed files are available and the required processes are closed. Install and migration transactions use recoverable backups and a durable journal.
+The legacy patcher checks at startup and every 30 seconds while the companion is running. It skips a check if the previous one is still active. An update can be installed once compatible signed files are available and the required processes are closed. Install and migration transactions use recoverable backups and a durable journal.
 
 ## Map and visible-marker preview
 
@@ -59,7 +63,7 @@ Screen capture, overlays, and add-ons may be affected by future ArenaNet policy 
 
 The compact statistics window opens automatically. Use **MORE** for:
 
-- The built-in PERSONAL damage and self-healing meter
+- The built-in damage and self-healing meter
 - Optional extension statistics for combat, DPS, boons, NPCs, and WvW siege
 - A shared encounter timer and reset
 - A bounded Real Time diagnostics feed with independent clear control
@@ -85,7 +89,7 @@ Guild Wars 2 and GW2Citadel may need the same Windows permission level for Mumbl
 - Match the Windows permission level of Guild Wars 2 and GW2Citadel.
 - Restart GW2Citadel after reaching character selection.
 
-### PERSONAL totals stay at zero
+### Combat Meter totals stay at zero
 
 Keep the dedicated English combat chat tab visible, enable incoming and outgoing damage and healing messages, and focus Guild Wars 2. Start reading, then attack a target and wait up to 30 seconds. Old messages already on screen when the reader starts establish its baseline. If the chat moved, choose the area again.
 

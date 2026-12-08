@@ -18,7 +18,10 @@ public sealed record MapMetadata(
     int DefaultFloor,
     int ContinentId,
     MapRectangle MapRect,
-    MapRectangle ContinentRect);
+    MapRectangle ContinentRect)
+{
+    public int RegionId { get; init; }
+}
 
 public enum MapMode
 {

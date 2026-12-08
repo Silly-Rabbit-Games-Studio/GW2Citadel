@@ -48,9 +48,10 @@ public sealed class MapControlSettingsTests
     }
 
     [Theory]
-    [InlineData(MapViewMode.Local, MapViewMode.World)]
+    [InlineData(MapViewMode.Local, MapViewMode.Zone)]
+    [InlineData(MapViewMode.Zone, MapViewMode.World)]
     [InlineData(MapViewMode.World, MapViewMode.Local)]
-    public void SameButtonTogglesLocalAndWorld(MapViewMode current, MapViewMode expected)
+    public void ViewButtonCyclesThroughLocalZoneAndWorld(MapViewMode current, MapViewMode expected)
     {
         Assert.Equal(expected, MapControlSettings.ToggleView(current));
     }

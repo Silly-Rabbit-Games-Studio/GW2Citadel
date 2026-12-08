@@ -93,7 +93,7 @@ public sealed class StatisticsWindow : Window
             FontSize = 11,
             Margin = new Thickness(6, 8, 6, 0)
         };
-        _tabs.Items.Add(new TabItem { Header = "PERSONAL", Content = new ScrollViewer {
+        _tabs.Items.Add(new TabItem { Header = "COMBAT METER", Content = new ScrollViewer {
             Content = Personal, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } });
         _tabs.SelectionChanged += (_, _) => _status.Visibility =
             _tabs.SelectedIndex == (int)StatisticsTab.Personal ? Visibility.Collapsed : Visibility.Visible;

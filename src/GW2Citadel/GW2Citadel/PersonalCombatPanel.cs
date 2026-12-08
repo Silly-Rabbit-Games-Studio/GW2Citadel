@@ -17,7 +17,8 @@ public sealed class PersonalCombatPanel : StackPanel
     private readonly TextBlock _fight = Label();
     private readonly TextBlock _totals = Label();
     private readonly TextBlock _reading = Label();
-    private readonly Button _toggle = new() { Content = "Start reading" };
+    private readonly TextBlock _areaInfo = Label();
+    private readonly Button _toggle = new() { Content = "Start reading", IsEnabled = false };
     private readonly Button _choose = new() { Content = "Choose chat area" };
     private readonly VisibleCombatChatParser _parser = new();
     private PersonalCombatTotals _session = new();
@@ -25,6 +26,10 @@ public sealed class PersonalCombatPanel : StackPanel
     private CancellationTokenSource? _reader;
     private long _generation;
     private TimeSpan _nextDisplay;
+    private bool _showNextEntry = true;
+    private long _entryCount;
+    private string? _lastSkill;
+    private string? _frameStatus;
     private TimeSpan? _fightStarted;
     private MumbleLocationKey? _location;
     private TimeSpan? _lastFight;
@@ -39,22 +44,23 @@ public sealed class PersonalCombatPanel : StackPanel
         Children.Add(_reading);
         var buttons = new WrapPanel();
         var reset = new Button { Content = "Reset totals" };
-        foreach (var button in new[] { _toggle, _choose, reset })
+        foreach (var button in new[] { _choose, _toggle, reset })
         {
             button.Padding = new Thickness(6, 2, 6, 2);
             button.Margin = new Thickness(0, 4, 6, 0);
             buttons.Children.Add(button);
         }
         Children.Add(buttons);
+        _areaInfo.Visibility = Visibility.Collapsed;
+        Children.Add(_areaInfo);
         _choose.Click += async (_, _) => await ChooseAsync();
-        _toggle.Click += async (_, _) =>
+        _toggle.Click += (_, _) =>
         {
-            if (_reader != null) StopReading("Reading stopped.");
-            else if (_region == null) await ChooseAsync();
+            if (_reader != null) StopReading();
             else StartReading();
         };
         reset.Click += (_, _) => ResetTotals();
-        _reading.Text = "Choose the message area of your English combat chat to count damage and self-healing.";
+        _reading.Text = StoppedStatus();
         SetConnection(default);
         ShowTotals();
     }
@@ -64,19 +70,35 @@ public sealed class PersonalCombatPanel : StackPanel
 
     public void RestoreRegion(CombatChatRegion? region)
     {
-        if (region is { IsValid: true }) _region = region;
+        if (region is not { IsValid: true } area) return;
+        SetRegion(area);
+        _reading.Text = StoppedStatus();
     }
+
+    private void SetRegion(CombatChatRegion area)
+    {
+        _region = area;
+        _toggle.IsEnabled = true;
+        _areaInfo.Text = $"Chat area {area.Width} × {area.Height} pixels.";
+        if (area.Width < 320 || area.Height < 64)
+            _areaInfo.Text += " Small selection. For best results, include the full width of the chat text and several complete message lines.";
+        _areaInfo.Visibility = Visibility.Visible;
+    }
+
+    private string StoppedStatus() => _region.HasValue
+        ? "Reading is off. Select Start reading to use your saved chat area."
+        : "Select Choose chat area to start reading your English combat messages.";
 
     private async Task ChooseAsync()
     {
         if (Window.GetWindow(this) is not { } owner) return;
-        StopReading("Reading stopped.");
+        StopReading();
         _choose.IsEnabled = _toggle.IsEnabled = false;
         try
         {
             var region = await CombatChatRegionPicker.PickAsync(owner);
             if (_closed || region is null) return;
-            _region = region;
+            SetRegion(region.Value);
             try { RegionSelected?.Invoke(region.Value); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
@@ -85,7 +107,11 @@ public sealed class PersonalCombatPanel : StackPanel
             }
             StartReading();
         }
-        finally { _choose.IsEnabled = _toggle.IsEnabled = true; }
+        finally
+        {
+            _choose.IsEnabled = true;
+            _toggle.IsEnabled = _region.HasValue;
+        }
     }
 
     private void StartReading()
@@ -93,7 +119,7 @@ public sealed class PersonalCombatPanel : StackPanel
         if (_closed || _reader != null || _region is not { } region) return;
         _reader = new CancellationTokenSource();
         _toggle.Content = "Stop reading";
-        _reading.Text = "Focus Guild Wars 2 with the combat tab visible.";
+        _reading.Text = "Reading is on. Focus Guild Wars 2 with the combat tab visible to establish the starting point.";
         _ = ReadLoopAsync(region, _reader, ++_generation);
     }
 
@@ -102,27 +128,19 @@ public sealed class PersonalCombatPanel : StackPanel
         var token = reader.Token;
         try
         {
+            using var capture = new CombatChatReader();
             while (!token.IsCancellationRequested)
             {
                 try
                 {
-                    var lines = await CombatChatReader.ReadAsync(region, token);
+                    var lines = await capture.ReadFrameAsync(region, token);
                     if (generation != _generation) return;
-                    var hits = _parser.Observe(lines);
-                    _session.Observe(hits, _clock.Elapsed);
-                    _reading.Text = "Reading visible English combat lines. Totals update every 30 seconds.";
-                    if (_clock.Elapsed >= _nextDisplay)
-                    {
-                        ShowTotals();
-                        _nextDisplay = _clock.Elapsed + TimeSpan.FromSeconds(30);
-                    }
+                    ObserveFrame(lines);
                 }
                 catch (InvalidOperationException error)
                 {
                     if (generation != _generation) return;
-                    _parser.Reset();
-                    _session.Pause();
-                    _reading.Text = error.Message;
+                    PauseForCapture(error.Message);
                 }
                 await Task.Delay(900, token);
             }
@@ -133,6 +151,48 @@ public sealed class PersonalCombatPanel : StackPanel
             if (generation == _generation) StopReading("Reading stopped. " + error.Message);
         }
         finally { reader.Dispose(); }
+    }
+
+    private void ObserveFrame(string[] lines)
+    {
+        var hits = _parser.Observe(lines);
+        var now = _clock.Elapsed;
+        _session.Observe(hits, now);
+        var frame = _parser.LastFrame;
+        if (hits.Count > 0)
+        {
+            _entryCount += hits.Count;
+            _lastSkill = hits[^1].Skill;
+            _frameStatus = hits.Count == 1 ? "Counted 1 new combat entry." : $"Counted {hits.Count} new combat entries.";
+        }
+        else if (frame.ReadableLines == 0)
+            _frameStatus = "No readable text in the selected area. Keep combat chat visible and check the selection.";
+        else if (frame.RecognizedLines == 0)
+            _frameStatus = $"Text lines read: {frame.ReadableLines}. No supported combat messages. Check your English damage and healing filters.";
+        else if (frame.IsBaseline)
+            _frameStatus = "Starting point recorded. Make a new hit or self-heal to count it.";
+        else
+            _frameStatus = "Combat messages are readable. Waiting for a new hit or self-heal.";
+        _reading.Text = _frameStatus;
+
+        if (now >= _nextDisplay || (_showNextEntry && hits.Count > 0))
+        {
+            if (hits.Count > 0) _showNextEntry = false;
+            ShowTotals();
+            _nextDisplay = now + TimeSpan.FromSeconds(30);
+        }
+    }
+
+    private void PauseForCapture(string reason)
+    {
+        string status = $"Reading paused. {reason}";
+        if (_frameStatus != null) status += $"\nLast check — {_frameStatus}";
+        if (_reading.Text == status) return;
+        _parser.Reset();
+        _session.Pause();
+        _showNextEntry = true;
+        ShowTotals();
+        _reading.Text = status;
     }
 
     public void SetConnection(MumbleState state)
@@ -161,6 +221,8 @@ public sealed class PersonalCombatPanel : StackPanel
         _totals.Text = $"Dealt {_session.DamageDealt:N0}  ·  Taken {_session.DamageTaken:N0}  ·  Hits dealt {_session.OutgoingHitCount:N0}\n" +
             $"Observed DPS {dps}  ·  {_session.ReadingTime.TotalSeconds:N0}s of chat observed  ·  Crits {_session.CriticalHitCount:N0}";
         _totals.Text += $"  ·  Self-healing {_session.SelfHealing:N0}";
+        if (_lastSkill != null)
+            _totals.Text += $"\nCounted entries {_entryCount:N0}  ·  Last skill {_lastSkill}";
         if (_session.LargestHit is { } largest)
             _totals.Text += $"\nBiggest hit {largest.Amount:N0}  ·  {largest.Skill} on {largest.Target}";
     }
@@ -169,19 +231,25 @@ public sealed class PersonalCombatPanel : StackPanel
     {
         _session = new PersonalCombatTotals();
         _parser.Reset();
+        _entryCount = 0;
+        _lastSkill = _frameStatus = null;
+        _showNextEntry = true;
         _nextDisplay = TimeSpan.Zero;
+        _reading.Text = _reader == null ? StoppedStatus() : "Totals cleared. Return to the game and wait for the next chat reading.";
         ShowTotals();
     }
 
-    private void StopReading(string status)
+    private void StopReading(string? status = null)
     {
         _generation++;
         _reader?.Cancel();
         _reader = null;
         _parser.Reset();
         _session.Pause();
+        _frameStatus = null;
+        _showNextEntry = true;
         _toggle.Content = "Start reading";
-        _reading.Text = status;
+        _reading.Text = status ?? StoppedStatus();
         ShowTotals();
     }
 

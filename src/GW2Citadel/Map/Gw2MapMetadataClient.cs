@@ -35,12 +35,16 @@ public sealed class Gw2MapMetadataClient
 
         return new MapMetadata(
             id.GetInt32(),
-            root.TryGetProperty("name", out var name) ? name.GetString() ?? $"Map {id.GetInt32()}" : $"Map {id.GetInt32()}",
+            root.TryGetProperty("name", out var name) ? name.GetString()?.Trim() ?? $"Map {id.GetInt32()}" : $"Map {id.GetInt32()}",
             root.TryGetProperty("type", out var type) ? type.GetString() ?? "Unknown" : "Unknown",
             root.TryGetProperty("default_floor", out var floor) ? floor.GetInt32() : 1,
             root.TryGetProperty("continent_id", out var continent) ? continent.GetInt32() : 1,
             ReadRectangle(mapRect),
-            ReadRectangle(continentRect));
+            ReadRectangle(continentRect))
+        {
+            RegionId = root.TryGetProperty("region_id", out var region) && region.ValueKind == JsonValueKind.Number &&
+                region.TryGetInt32(out int regionId) ? regionId : 0
+        };
     }
 
     private static MapRectangle ReadRectangle(JsonElement value)

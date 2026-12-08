@@ -1,3 +1,12 @@
+GW2Citadel 0.2.9.6
+
+- APP UPDATES automatically checks the studio's latest Windows release at startup and every ten minutes. New versions download in the background and restart on request while Guild Wars 2 stays open. Subsequent launches can use the GW2Citadel Start menu shortcut.
+
+- Windows combat capture now handles DirectX windows, with visible feedback when chat is covered, too small, or unreadable. Drag over the full combat chat to select it.
+- A single new visible strike can register without a second chat line. The first recognized event appears immediately.
+- WvW uses the active map and floor, a fitted zone overview, and map-specific public objectives. Select a team for current match ownership without an API key.
+- Zone view draws the active map's published WvW sectors when available. Ownership refreshes every 20 seconds for the selected match. Map metadata and objective locations refresh within ten minutes while the app is running.
+
 GW2Citadel v0.2.6 - Updater Notice Auto-Hide Hotfix
 
 - Adds auto-hide for temporary `Compatibility pending` updater banners so the window does not stay locked in a pending warning state during long waits.

@@ -19,9 +19,16 @@ public sealed class CompetitiveMapStateTests
         CompetitiveMapState state = WvwMatchResolver.Resolve(worldId, document, DateTimeOffset.UnixEpoch);
 
         Assert.Equal(expected, state.AssignedTeam);
-        Assert.Equal(120, state.Scores.Red);
-        Assert.Equal(230, state.Scores.Green);
-        Assert.Equal(340, state.Scores.Blue);
+        if (expected == CompetitiveTeam.None)
+        {
+            Assert.Empty(state.MatchId);
+            Assert.Equal(new WvwTeamScores(0, 0, 0), state.Scores);
+        }
+        else
+        {
+            Assert.Equal(document.Id, state.MatchId);
+            Assert.Equal(document.Scores, state.Scores);
+        }
     }
 
     [Fact]

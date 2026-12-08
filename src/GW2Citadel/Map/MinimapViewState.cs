@@ -16,4 +16,8 @@ public sealed record MinimapViewState(
     int Zoom,
     string TyrianPhase,
     IReadOnlyList<TilePlacement> Tiles,
-    MumbleLocationKey LocationKey = default);
+    MumbleLocationKey LocationKey = default)
+{
+    public double PixelsPerContinentUnit { get; init; } = 1;
+    public double TilePixels { get; init; } = MinimapLayout.TileSize;
+}

@@ -6,7 +6,7 @@
     <UseWPF>True</UseWPF>
     <TargetFramework>net9.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
-	<Version>0.2.9.5</Version>
+	<Version>0.2.9.6</Version>
 	<AssemblyVersion>0.2.0.0</AssemblyVersion>
 	<FileVersion>$(Version)</FileVersion>
 	<InformationalVersion>$(Version)</InformationalVersion>
