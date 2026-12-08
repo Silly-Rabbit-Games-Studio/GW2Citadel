@@ -45,6 +45,7 @@ Describe 'Patcher 2 preview package' {
             'GW2Citadel.deps.json',
             'GW2Citadel.dll',
             'GW2Citadel.exe',
+            'GW2Citadel.Ocr.dll',
             'GW2Citadel.Protocol.dll',
             'GW2Citadel.runtimeconfig.json',
             'GW2Citadel-Self-Repair.ps1',

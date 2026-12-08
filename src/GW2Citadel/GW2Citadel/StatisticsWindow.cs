@@ -23,6 +23,7 @@ public sealed class StatisticsWindow : Window
     private readonly TabControl _tabs = new();
     private readonly Dictionary<StatisticsTab, DataGrid> _grids = new();
     private readonly TextBlock _status;
+    public PersonalCombatPanel Personal { get; } = new();
     private readonly DispatcherTimer _encounterTimer;
     private readonly DispatcherTimer _refreshTimer;
     private TimeSpan _encounterTimeout = TimeSpan.FromMinutes(5);
@@ -61,7 +62,7 @@ public sealed class StatisticsWindow : Window
 
         _tabs.Background = Brushes.Transparent;
         _tabs.BorderThickness = new Thickness(0);
-        _tabs.Items.Add(MakeTab(StatisticsTab.Combat, "COMBAT", Combat,
+        _tabs.Items.Add(MakeTab(StatisticsTab.Combat, "ARC DAMAGE", Combat,
             ("Player", "Player"), ("Profession", "Profession"), ("Target", "Target"),
             ("Damage", "Damage"), ("DPS", "Dps")));
         _tabs.Items.Add(MakeTab(StatisticsTab.Healing, "HEALING", Healing,
@@ -92,6 +93,11 @@ public sealed class StatisticsWindow : Window
             FontSize = 11,
             Margin = new Thickness(6, 8, 6, 0)
         };
+        _tabs.Items.Add(new TabItem { Header = "PERSONAL", Content = new ScrollViewer {
+            Content = Personal, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } });
+        _tabs.SelectionChanged += (_, _) => _status.Visibility =
+            _tabs.SelectedIndex == (int)StatisticsTab.Personal ? Visibility.Collapsed : Visibility.Visible;
+        Select(StatisticsTab.Personal);
         var panel = new DockPanel();
         DockPanel.SetDock(_status, Dock.Bottom);
         panel.Children.Add(_status);
@@ -112,7 +118,7 @@ public sealed class StatisticsWindow : Window
             if (_provider.ShouldReset(DateTimeOffset.UtcNow, _encounterTimeout))
                 ResetEncounter();
         };
-        _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         _refreshTimer.Tick += (_, _) =>
         {
             if (!_dirty) return;
@@ -129,6 +135,7 @@ public sealed class StatisticsWindow : Window
         {
             _encounterTimer.Stop();
             _refreshTimer.Stop();
+            Personal.Shutdown();
             _provider.SnapshotChanged -= OnSnapshotChanged;
             _provider.StatusChanged -= OnStatusChanged;
         };

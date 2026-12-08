@@ -48,6 +48,7 @@ public sealed class MapOverlayWindow : Window
     private int _zoom = 7;
     private MapPoint _lastRenderedPoint = MapPoint.Invalid;
     private int _lastRenderedZoom = -1;
+    private DateTimeOffset _nextTileRefresh = DateTimeOffset.MinValue;
     private MapControlSettings _controls;
     private VisibleMarkerSettings _visibleMarkerSettings;
     private MumbleState _latestMarkerState;
@@ -295,7 +296,8 @@ public sealed class MapOverlayWindow : Window
                     _visibleMarkerCanvas.RenderTransform = movement;
                 }
                 _status.Text = StatusText(_metadata.Name, current, TyrianClock.GetPhase(DateTimeOffset.UtcNow));
-                if (!locationChanged && !MinimapRefreshPolicy.ShouldReloadTiles(_lastRenderedPoint, current, _lastRenderedZoom, _zoom)) return;
+                if (!locationChanged && DateTimeOffset.UtcNow < _nextTileRefresh &&
+                    !MinimapRefreshPolicy.ShouldReloadTiles(_lastRenderedPoint, current, _lastRenderedZoom, _zoom)) return;
             }
         }
         StartRender(state);
@@ -371,6 +373,7 @@ public sealed class MapOverlayWindow : Window
             {
                 var bitmap = new BitmapImage();
                 bitmap.BeginInit();
+                bitmap.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
                 bitmap.CacheOption = BitmapCacheOption.OnLoad;
                 bitmap.UriSource = new Uri(tile.Path, UriKind.Absolute);
                 bitmap.EndInit();
@@ -383,6 +386,7 @@ public sealed class MapOverlayWindow : Window
             _playerArrow.RenderTransform = new RotateTransform(view.FacingDegrees);
             _lastRenderedPoint = view.PlayerContinent;
             _lastRenderedZoom = view.Zoom;
+            _nextTileRefresh = DateTimeOffset.UtcNow.AddMinutes(10);
             _lastMarkerView = view;
             RenderVisibleMarkers();
             _status.Text = StatusText(view.MapName, view.PlayerContinent, view.TyrianPhase);

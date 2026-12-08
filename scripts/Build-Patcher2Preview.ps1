@@ -19,8 +19,8 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = [string]($project.Project.PropertyGroup.Version | Select-Object -First 1)
 }
 if ([string]::IsNullOrWhiteSpace($Version) -or
-    $Version -cnotmatch '^\d+\.\d+\.\d+(?:-preview\.\d+)?$') {
-    throw "Unsupported version token '$Version'. Expected MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-preview.NUMBER."
+    $Version -cnotmatch '^\d+\.\d+\.\d+(?:\.\d+)?(?:-preview\.\d+)?$') {
+    throw "Unsupported version token '$Version'. Expected three or four numeric parts, optionally followed by -preview.NUMBER."
 }
 
 if ($usingDefaultOutput) {
@@ -39,12 +39,15 @@ $zipPath = Join-Path $OutputRoot "$packageName.zip"
 $manifestPath = Join-Path $manifestDirectory 'GW2Citadel-patcher2-preview.json'
 $signaturePath = "$manifestPath.sig"
 
-$ownedFiles = @(
+$publishedAppFiles = @(
     'GW2Citadel.exe',
     'GW2Citadel.dll',
+    'GW2Citadel.Ocr.dll',
     'GW2Citadel.Protocol.dll',
     'GW2Citadel.deps.json',
-    'GW2Citadel.runtimeconfig.json',
+    'GW2Citadel.runtimeconfig.json'
+)
+$ownedFiles = $publishedAppFiles + @(
     'arcdps_gw2citadel.dll',
     'GW2Citadel-Self-Repair.ps1',
     'trust\patcher2-signing-public.cer'
@@ -226,7 +229,7 @@ function Write-SignedOwnedManifest {
             publicKeySha256 = $publicKeySha256
             detachedSignature = 'GW2Citadel-patcher2-preview.json.sig'
         }
-        repositoryOrigin = 'https://github.com/gameforgecollective/GW2Citadel'
+        repositoryOrigin = 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel'
         channel = 'patcher2-preview'
         version = $fixtureVersion
         published = $false
@@ -235,7 +238,7 @@ function Write-SignedOwnedManifest {
         ownedAssets = @(
             [ordered]@{
                 name = 'GW2Citadel.exe'
-                downloadUrl = "https://github.com/gameforgecollective/GW2Citadel/releases/download/v$fixtureVersion/GW2Citadel.exe"
+                downloadUrl = "https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/v$fixtureVersion/GW2Citadel.exe"
                 sha256 = (Get-FileHash -LiteralPath $ClientPath -Algorithm SHA256).Hash
                 size = (Get-Item -LiteralPath $ClientPath).Length
                 target = 'install\GW2Citadel.exe'
@@ -243,7 +246,7 @@ function Write-SignedOwnedManifest {
             },
             [ordered]@{
                 name = 'arcdps_gw2citadel.dll'
-                downloadUrl = "https://github.com/gameforgecollective/GW2Citadel/releases/download/v$fixtureVersion/arcdps_gw2citadel.dll"
+                downloadUrl = "https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/v$fixtureVersion/arcdps_gw2citadel.dll"
                 sha256 = (Get-FileHash -LiteralPath $ExtensionPath -Algorithm SHA256).Hash
                 size = (Get-Item -LiteralPath $ExtensionPath).Length
                 target = 'game\arcdps_gw2citadel.dll'
@@ -371,10 +374,7 @@ Assert-Amd64PortableExecutable -Path $nativeDll
 if ($LASTEXITCODE -ne 0) { throw "Managed x64 Release publish failed with exit code $LASTEXITCODE." }
 Assert-Amd64PortableExecutable -Path (Join-Path $publishRoot 'GW2Citadel.exe')
 
-foreach ($name in @('GW2Citadel.exe', 'GW2Citadel.dll', 'GW2Citadel.Protocol.dll', 'GW2Citadel.deps.json', 'GW2Citadel.runtimeconfig.json')) {
-    Copy-AllowlistedFile -Source (Join-Path $publishRoot $name) -RelativeDestination $name
-}
-foreach ($name in $runtimeFiles) {
+foreach ($name in ($publishedAppFiles + $runtimeFiles)) {
     Copy-AllowlistedFile -Source (Join-Path $publishRoot $name) -RelativeDestination $name
 }
 Copy-AllowlistedFile -Source $nativeDll -RelativeDestination 'arcdps_gw2citadel.dll'
@@ -387,6 +387,7 @@ foreach ($name in $documentationFiles) {
 Write-Sha256Inventory -Root $packageRoot
 Assert-PackageAllowlist -Root $packageRoot
 Assert-Amd64PortableExecutable -Path (Join-Path $packageRoot 'GW2Citadel.exe')
+Assert-Amd64PortableExecutable -Path (Join-Path $packageRoot 'GW2Citadel.Ocr.dll')
 Assert-Amd64PortableExecutable -Path (Join-Path $packageRoot 'arcdps_gw2citadel.dll')
 Write-SignedOwnedManifest -ClientPath (Join-Path $packageRoot 'GW2Citadel.exe') -ExtensionPath (Join-Path $packageRoot 'arcdps_gw2citadel.dll')
 Assert-SignedOwnedManifest -PackagedPublicKeyPath (Join-Path $packageRoot 'trust\patcher2-signing-public.cer')

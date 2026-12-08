@@ -2,6 +2,7 @@ using System;
 using System.CodeDom.Compiler;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -67,13 +68,20 @@ public class OverlayWindow : Window, IComponentConnector
 
 	private async void OnLoaded(object sender, RoutedEventArgs e)
 	{
+		UpdateVersionLabel(this);
 		_settings = SettingsStore.LoadOrCreate();
 		_map = new MapOverlayWindow(24.0, 100.0, _settings.VisibleMarkers);
 		_updateStatus = new UpdateStatusWindow(_updateNotifications);
 		_updateStatus.AttachBelow(_map);
 		_updateStatus.Show();
 		_statistics = new StatisticsWindow(_statisticsProvider, 340.0, 100.0, _settings.ColumnDetail);
-		_statistics.Select(StatisticsTab.Combat);
+		_statistics.Personal.RestoreRegion(_settings.PersonalChatRegion);
+		_statistics.Personal.RegionSelected += region =>
+		{
+			_settings = _settings with { PersonalChatRegion = region };
+			SettingsStore.Save(_settings);
+		};
+		_statistics.Select(StatisticsTab.Personal);
 		_statistics.Show();
 		try
 		{
@@ -102,6 +110,7 @@ public class OverlayWindow : Window, IComponentConnector
 					linkIndicator2.ToolTip = toolTip;
 				}
 				_map.UpdatePosition(state, flag);
+				_statistics.Personal.SetConnection(state);
 				if (state.IsConnected &&
 					(previousMapId != state.MapId || previousCommander != state.IsCommander))
 				{
@@ -120,6 +129,19 @@ public class OverlayWindow : Window, IComponentConnector
 		catch (OperationCanceledException)
 		{
 		}
+	}
+
+	private static void UpdateVersionLabel(DependencyObject node)
+	{
+		if (node is TextBlock text && text.Text.StartsWith("GW2 CITADEL v", StringComparison.OrdinalIgnoreCase))
+		{
+			string version = typeof(App).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+				.OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+				.FirstOrDefault()?.InformationalVersion ?? "unknown";
+			text.Text = $"GW2 CITADEL v{version}";
+		}
+		for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+			UpdateVersionLabel(VisualTreeHelper.GetChild(node, i));
 	}
 
 	private static void Toggle(Window panel)
@@ -153,7 +175,8 @@ public class OverlayWindow : Window, IComponentConnector
 		contextMenu.Items.Add(MakeActionItem("MAP EVENTS & LAYERS", _map.OpenControls));
 		contextMenu.Items.Add(MakeActionItem("SWITCH LOCAL / WORLD MAP", _map.ToggleMapView));
 		contextMenu.Items.Add(new Separator());
-		contextMenu.Items.Add(MakeStatisticsItem("COMBAT / DPS", StatisticsTab.Combat));
+		contextMenu.Items.Add(MakeStatisticsItem("PERSONAL COMBAT METER", StatisticsTab.Personal));
+		contextMenu.Items.Add(MakeStatisticsItem("ARCDPS / EXTENSION", StatisticsTab.Combat));
 		contextMenu.Items.Add(MakeStatisticsItem("HEALING", StatisticsTab.Healing));
 		contextMenu.Items.Add(MakeStatisticsItem("BOONS", StatisticsTab.Boons));
 		contextMenu.Items.Add(MakeStatisticsItem("NPCS", StatisticsTab.Npcs));
@@ -229,7 +252,8 @@ public class OverlayWindow : Window, IComponentConnector
 			Placement = PlacementMode.Bottom,
 			Items =
 			{
-				(object)MakeStatisticsItem("COMBAT / DPS", StatisticsTab.Combat),
+				(object)MakeStatisticsItem("PERSONAL COMBAT METER", StatisticsTab.Personal),
+				(object)MakeStatisticsItem("ARCDPS / EXTENSION", StatisticsTab.Combat),
 				(object)MakeStatisticsItem("HEALING", StatisticsTab.Healing),
 				(object)MakeStatisticsItem("BOONS", StatisticsTab.Boons),
 				(object)MakeStatisticsItem("NPCS", StatisticsTab.Npcs),
@@ -265,7 +289,7 @@ public class OverlayWindow : Window, IComponentConnector
 
 	private void ToggleCombat(object sender, RoutedEventArgs e)
 	{
-		_statistics.Select(StatisticsTab.Combat);
+		_statistics.Select(StatisticsTab.Personal);
 		ShowStatistics();
 	}
 

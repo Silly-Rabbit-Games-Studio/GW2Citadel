@@ -10,6 +10,7 @@ namespace GW2Citadel.Map;
 
 public sealed class MapTileCache
 {
+    private static readonly TimeSpan MaximumTileAge = TimeSpan.FromMinutes(10);
     private readonly HttpClient _http;
     private readonly string _root;
     private readonly ConcurrentDictionary<MapTileKey, SemaphoreSlim> _locks = new();
@@ -25,7 +26,7 @@ public sealed class MapTileCache
         if (!key.IsValid) return null;
         token.ThrowIfCancellationRequested();
         string path = GetPath(key);
-        if (IsCachedJpeg(path))
+        if (IsFreshCachedJpeg(path))
         {
             File.SetLastAccessTimeUtc(path, DateTime.UtcNow);
             return path;
@@ -35,7 +36,7 @@ public sealed class MapTileCache
         await gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            if (IsCachedJpeg(path))
+            if (IsFreshCachedJpeg(path))
             {
                 File.SetLastAccessTimeUtc(path, DateTime.UtcNow);
                 return path;
@@ -44,9 +45,9 @@ public sealed class MapTileCache
             token.ThrowIfCancellationRequested();
             var uri = new Uri($"https://tiles.guildwars2.com/{key.ContinentId}/{key.Floor}/{key.Zoom}/{key.X}/{key.Y}.jpg");
             using HttpResponseMessage response = await _http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode) return null;
+            if (!response.IsSuccessStatusCode) return IsCachedJpeg(path) ? path : null;
             byte[] bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
-            if (bytes.Length < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8) return null;
+            if (bytes.Length < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8) return IsCachedJpeg(path) ? path : null;
 
             string? directory = Path.GetDirectoryName(path);
             if (directory is null) return null;
@@ -101,6 +102,9 @@ public sealed class MapTileCache
     }
 
     private string GetPath(MapTileKey key) => Path.Combine(_root, key.ContinentId.ToString(), key.Floor.ToString(), key.Zoom.ToString(), key.X.ToString(), $"{key.Y}.jpg");
+
+    private static bool IsFreshCachedJpeg(string path) =>
+        IsCachedJpeg(path) && DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < MaximumTileAge;
 
     private static bool IsCachedJpeg(string path)
     {

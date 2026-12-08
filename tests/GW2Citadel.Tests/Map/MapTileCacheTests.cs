@@ -41,6 +41,20 @@ public sealed class MapTileCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task OldTilesAreRefreshed()
+    {
+        var handler = new CountingHandler(JpegBytes());
+        using var http = new HttpClient(handler);
+        var cache = new MapTileCache(http, _root);
+        var key = new MapTileKey(1, 1, 4, 7, 9);
+        string path = (await cache.GetTilePathAsync(key, CancellationToken.None))!;
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-11));
+
+        Assert.Equal(path, await cache.GetTilePathAsync(key, CancellationToken.None));
+        Assert.Equal(2, handler.RequestCount);
+    }
+
+    [Fact]
     public async Task InvalidResponseDoesNotLeaveTemporaryOrTileFiles()
     {
         var handler = new CountingHandler([1, 2, 3]);

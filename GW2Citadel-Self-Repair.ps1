@@ -37,7 +37,7 @@ if ([string]::IsNullOrWhiteSpace($PublicKeyPath)) {
     $PublicKeyPath = if (Test-Path -LiteralPath $patcher2PublicKey -PathType Leaf) { $patcher2PublicKey } else { $legacyPreviewPublicKey }
 }
 if ([string]::IsNullOrWhiteSpace($InstallRoot)) { $InstallRoot = $script:GW2CitadelScriptRoot }
-$script:GW2CitadelRepositoryOrigin = 'https://github.com/gameforgecollective/GW2Citadel'
+$script:GW2CitadelRepositoryOrigin = 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel'
 $script:GW2CitadelPreviewPublicKeySha256 = '54A83EC0A3614FCCE02029AFE0CC58ECA85BD85392E70B92D31DA35143462638'
 $script:GW2CitadelKnownBridgeHash = 'FEEF82565BCA5F0ED72B3CB7C997C9D3BF70F8522E1BA4A6450A9E3B55BC2BA4'
 $script:GW2CitadelUpdateInterval = [timespan]::FromMinutes(20)
@@ -45,7 +45,7 @@ $script:ArcDpsVersionUrl = 'https://www.deltaconnected.com/arcdps/x64/d3d11.dll.
 $script:ArcDpsMd5Url = 'https://www.deltaconnected.com/arcdps/x64/d3d11.dll.md5sum'
 $script:ArcDpsDownloadUrl = 'https://www.deltaconnected.com/arcdps/x64/d3d11.dll'
 $script:GW2BuildUrl = 'https://api.guildwars2.com/v2/build'
-$script:Patcher2ManifestFeedUrl = 'https://github.com/gameforgecollective/GW2Citadel/releases/latest/download/GW2Citadel-patcher2-preview.json'
+$script:Patcher2ManifestFeedUrl = "$script:GW2CitadelRepositoryOrigin/releases/latest/download/GW2Citadel-patcher2-preview.json"
 $script:GW2CitadelSupersededProviders = @(
     'arcdps_bridge.dll',
     'd3d9_arcdps_table.dll',
@@ -97,9 +97,10 @@ function Test-GW2CitadelRepositoryUrl {
     param([Parameter(Mandatory = $true)][string]$Url)
 
     try { $uri = [uri]$Url } catch { return $false }
-    if (-not $uri.IsAbsoluteUri -or $uri.Scheme -cne 'https' -or $uri.Host -cne 'github.com' -or $uri.Port -ne 443) { return $false }
+    if (-not $uri.IsAbsoluteUri -or $uri.Scheme -cne 'https' -or $uri.Host -cne 'github.com' -or $uri.Port -ne 443 -or
+        $uri.UserInfo -or $uri.Fragment -or $uri.Query) { return $false }
     $path = $uri.AbsolutePath.TrimEnd('/')
-    $expected = '/gameforgecollective/GW2Citadel'
+    $expected = ([uri]$script:GW2CitadelRepositoryOrigin).AbsolutePath
     return $path -ceq $expected -or $path.StartsWith("$expected/", [StringComparison]::Ordinal)
 }
 
@@ -122,11 +123,9 @@ function Test-GW2CitadelOwnedReleaseAssetUrl {
         -not [string]::IsNullOrEmpty($uri.UserInfo)) { return $false }
 
     $segments = @($uri.AbsolutePath.Split('/', [StringSplitOptions]::RemoveEmptyEntries))
+    $repositoryPath = ([uri]$script:GW2CitadelRepositoryOrigin).AbsolutePath
     if ($segments.Count -ne 6 -or
-        $segments[0] -cne 'gameforgecollective' -or
-        $segments[1] -cne 'GW2Citadel' -or
-        $segments[2] -cne 'releases' -or
-        $segments[3] -cne 'download') { return $false }
+        $uri.AbsolutePath -cne "$repositoryPath/releases/download/$($segments[4])/$($segments[5])") { return $false }
     $tag = [uri]::UnescapeDataString($segments[4])
     $fileName = [uri]::UnescapeDataString($segments[5])
     return $tag -cmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$' -and
@@ -687,7 +686,7 @@ function Test-GW2CitadelManifest {
         if (-not $Manifest.schedule.startupCheck -or $Manifest.schedule.intervalMinutes -ne 20) { return $false }
         if (-not (Test-GW2CitadelRepositoryUrl -Url $Manifest.updateFeedUrl)) { return $false }
         if (-not (Test-GW2CitadelRepositoryUrl -Url $Manifest.release.downloadUrl)) { return $false }
-        if ([string]::IsNullOrWhiteSpace($Manifest.release.version)) { return $false }
+        ConvertTo-GW2CitadelVersionParts -Version $Manifest.release.version | Out-Null
 
         $artifacts = @($Manifest.release.artifacts)
         if ($artifacts.Count -eq 0) { return $false }
@@ -971,12 +970,16 @@ function Install-GW2CitadelFileAtomically {
 function ConvertTo-GW2CitadelVersionParts {
     param([Parameter(Mandatory = $true)][string]$Version)
 
-    $text = $Version.TrimStart('v')
-    if ($text -notmatch '^(?<core>\d+\.\d+\.\d+)(?:-preview\.(?<preview>\d+))?$') {
+    if ($Version -notmatch '\Av?(?<core>[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:-preview\.(?<preview>[0-9]+))?\z') {
         throw "Unsupported GW2Citadel version: $Version"
     }
+    $core = [version]$Matches.core
+    if ($core.Revision -lt 0) {
+        # A legacy three-part release and its explicit zero revision are the same release.
+        $core = [version]::new($core.Major, $core.Minor, $core.Build, 0)
+    }
     [pscustomobject]@{
-        Core = [version]$Matches.core
+        Core = $core
         IsPreview = $Matches.preview -ne $null -and $Matches.preview -ne ''
         Preview = if ($Matches.preview) { [int]$Matches.preview } else { 0 }
     }
@@ -1025,7 +1028,7 @@ function Stage-GW2CitadelPackage {
         return [pscustomobject]@{ Status = 'Current'; PackagePath = $null; Version = $CurrentVersion }
     }
     if (-not (Test-GW2CitadelRepositoryUrl -Url $Release.downloadUrl)) {
-        throw 'The package URL is outside the fixed GameForge Collective repository.'
+        throw 'The package URL is outside the GW2Citadel publisher repository.'
     }
     $artifact = @($Release.artifacts | Where-Object { $_.name -like '*.zip' }) | Select-Object -First 1
     if (-not $artifact -or -not (Test-GW2CitadelSha256 -Value $artifact.sha256)) {

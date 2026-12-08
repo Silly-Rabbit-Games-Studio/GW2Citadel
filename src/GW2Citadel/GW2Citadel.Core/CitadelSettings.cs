@@ -25,6 +25,7 @@ public sealed record CitadelSettings
     public double Opacity { get; init; }
     public string Profile { get; init; }
     public ColumnDetailLevel ColumnDetail { get; init; }
+    public CombatChatRegion? PersonalChatRegion { get; init; }
     public VisibleMarkerSettings VisibleMarkers
     {
         get => _visibleMarkers ?? new VisibleMarkerSettings();

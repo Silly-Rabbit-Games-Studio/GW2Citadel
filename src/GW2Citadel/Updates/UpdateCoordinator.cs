@@ -252,7 +252,7 @@ public sealed class UpdateApplicationLifetime
             version,
             compatibilityStatePath,
             compatibilityGate);
-        var cadence = new FixedUpdateCadence(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(20));
+        var cadence = new FixedUpdateCadence(DateTimeOffset.UtcNow, TimeSpan.FromSeconds(30));
         var confirmation = new OfficialArcDpsConfirmation(pendingPlanPath);
         return new UpdateApplicationLifetime(
             new UpdateCoordinator(runner, cadence),

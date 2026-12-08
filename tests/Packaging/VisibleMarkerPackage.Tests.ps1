@@ -11,6 +11,39 @@ $previewManifestPath = Join-Path $repoRoot 'artifacts\manifests\GW2Citadel-visib
 $patcher2ManifestPath = Join-Path $repoRoot 'artifacts\manifests\GW2Citadel-patcher2-preview.json'
 $currentPreviewVersion = (Get-Content -LiteralPath $previewManifestPath -Raw | ConvertFrom-Json).installedVersion
 
+function New-TestStudioManifest {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    # Policy tests use independent in-memory objects. The original signed bytes
+    # are retained for testing the pinned key and rejection of the former owner.
+    $oldOrigin = 'https://github.com/gameforgecollective/GW2Citadel'
+    $studioOrigin = 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel'
+    $text = Get-Content -LiteralPath $Path -Raw
+    return ($text.Replace($oldOrigin, $studioOrigin) | ConvertFrom-Json)
+}
+
+Describe 'Studio package manifest fixtures' -Tag PublisherPolicy {
+    It 'accepts both studio manifest formats with canonical download and feed URLs' {
+        $release = New-TestStudioManifest -Path $previewManifestPath
+        $assets = New-TestStudioManifest -Path $patcher2ManifestPath
+        (Test-GW2CitadelManifest -Manifest $release) | Should Be $true
+        (Test-GW2CitadelPatcher2Manifest -Manifest $assets) | Should Be $true
+    }
+
+    It 'verifies the original signature and independently checks its signed publisher' {
+        foreach ($path in @($previewManifestPath, $patcher2ManifestPath)) {
+            (Test-GW2CitadelManifestSignature -ManifestPath $path -SignaturePath "$path.sig" -PublicKeyPath $publicSigningKeyPath) | Should Be $true
+            $original = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+            $currentPublisher = $original.repositoryOrigin -ceq 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel'
+            if ($original.manifestVersion -eq 1) {
+                (Test-GW2CitadelManifest -Manifest $original) | Should Be $currentPublisher
+            } else {
+                (Test-GW2CitadelPatcher2Manifest -Manifest $original) | Should Be $currentPublisher
+            }
+        }
+    }
+}
+
 function New-CompleteCompatibilitySet {
     param([string]$ArcHash = ('A' * 64))
 
@@ -136,7 +169,7 @@ function Write-TestVerifiedOwnedParentManifest {
     $root = Join-Path $UpdaterRoot 'verified-owned-manifest'
     New-Item -ItemType Directory -Path $root -Force | Out-Null
     $path = Join-Path $root 'manifest.json'
-    $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+    $manifest = New-TestStudioManifest -Path $patcher2ManifestPath
     $manifest.published = $true
     $client = @($manifest.ownedAssets | Where-Object { $_.name -ceq 'GW2Citadel.exe' }) | Select-Object -First 1
     $extension = @($manifest.ownedAssets | Where-Object { $_.name -ceq 'arcdps_gw2citadel.dll' }) | Select-Object -First 1
@@ -366,7 +399,7 @@ Describe 'Transactional simplify-installation migration' -Tag Migration {
         Set-Content -LiteralPath (Join-Path $gameRoot 'arcdps_bridge.dll.old') -Value 'lookalike backup'
         Set-Content -LiteralPath (Join-Path $gameRoot 'my_arcdps_healing_stats.dll') -Value 'lookalike provider'
 
-        $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+        $manifest = New-TestStudioManifest -Path $patcher2ManifestPath
         $manifest.published = $true
         $manifest.dataClassification = 'ephemeral signed migration test evidence'
         foreach ($asset in @($manifest.ownedAssets)) {
@@ -975,7 +1008,7 @@ function New-TestProductionEntryPatcher2Case {
     Set-Content -LiteralPath $clientPath -Value 'ephemeral owned client test bytes'
 
     $manifestPath = Join-Path $caseRoot 'authorized-patcher2.json'
-    $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+    $manifest = New-TestStudioManifest -Path $patcher2ManifestPath
     $manifest.published = $true
     $manifest.dataClassification = 'non-production ephemeral signed test evidence'
     foreach ($asset in @($manifest.ownedAssets)) {
@@ -1013,7 +1046,7 @@ function Invoke-TestProductionEntryPatcher2Check {
 
 Describe 'Patcher 2 compatibility state and owned manifest' {
     It 'contains only the two owned files and never claims official arcDPS as an owned asset' {
-        $manifest = Get-GW2CitadelVerifiedPatcher2Manifest -ManifestPath $patcher2ManifestPath -SignaturePath "$patcher2ManifestPath.sig" -PublicKeyPath $publicSigningKeyPath
+        $manifest = New-TestStudioManifest -Path $patcher2ManifestPath
 
         (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $true
         @($manifest.ownedAssets).Count | Should Be 2
@@ -1025,12 +1058,12 @@ Describe 'Patcher 2 compatibility state and owned manifest' {
         $manifest.optionalLegacyProviders[0].ownedByGW2Citadel | Should Be $false
         $manifest.optionalLegacyProviders[0].migrationAction | Should Be 'preserve'
         $manifest.optionalLegacyProviders[0].liveReception | Should Be 'not provided by owned extension'
-        $manifest.repositoryOrigin | Should Be 'https://github.com/gameforgecollective/GW2Citadel'
+        $manifest.repositoryOrigin | Should Be 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel'
         $manifest.published | Should Be $false
         $manifest.dataClassification | Should Match 'non-production'
 
         foreach ($asset in $manifest.ownedAssets) {
-            $asset.downloadUrl | Should Match '^https://github\.com/gameforgecollective/GW2Citadel/releases/download/'
+            $asset.downloadUrl | Should Match '^https://github\.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/'
             $asset.sha256 | Should Match '^[A-F0-9]{64}$'
             ([long]$asset.size) | Should BeGreaterThan 0
             $asset.target | Should Not BeNullOrEmpty
@@ -1040,10 +1073,10 @@ Describe 'Patcher 2 compatibility state and owned manifest' {
     }
 
     It 'rejects d3d11.dll and non-GitHub origins from an owned manifest' {
-        $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+        $manifest = New-TestStudioManifest -Path $patcher2ManifestPath
         $manifest.ownedAssets += [pscustomobject]@{
             name = 'd3d11.dll'
-            downloadUrl = 'https://github.com/gameforgecollective/GW2Citadel/releases/download/test/d3d11.dll'
+            downloadUrl = 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/test/d3d11.dll'
             sha256 = ('A' * 64)
             size = 1
             target = 'd3d11.dll'
@@ -1051,19 +1084,19 @@ Describe 'Patcher 2 compatibility state and owned manifest' {
         }
         (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
 
-        $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+        $manifest = New-TestStudioManifest -Path $patcher2ManifestPath
         $manifest.ownedAssets[0].downloadUrl = 'https://example.invalid/GW2Citadel.exe'
         (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
     }
 
     It 'rejects issue source and wrong-filename URLs for owned release assets' {
         $invalidUrls = @(
-            'https://github.com/gameforgecollective/GW2Citadel/issues/1/GW2Citadel.exe',
-            'https://github.com/gameforgecollective/GW2Citadel/releases/download/test/source/GW2Citadel.exe',
-            'https://github.com/gameforgecollective/GW2Citadel/releases/download/test/not-the-client.exe'
+            'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/issues/1/GW2Citadel.exe',
+            'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/test/source/GW2Citadel.exe',
+            'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/test/not-the-client.exe'
         )
         foreach ($invalidUrl in $invalidUrls) {
-            $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+            $manifest = New-TestStudioManifest -Path $patcher2ManifestPath
             $manifest.ownedAssets[0].downloadUrl = $invalidUrl
 
             (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
@@ -1072,7 +1105,7 @@ Describe 'Patcher 2 compatibility state and owned manifest' {
 
     It 'rejects changed owned targets and unsafe official-provider defaults' {
         foreach ($assetName in @('GW2Citadel.exe', 'arcdps_gw2citadel.dll')) {
-            $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+            $manifest = New-TestStudioManifest -Path $patcher2ManifestPath
             ($manifest.ownedAssets | Where-Object name -ceq $assetName).target = 'wrong\target.bin'
             (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
         }
@@ -1080,17 +1113,17 @@ Describe 'Patcher 2 compatibility state and owned manifest' {
         $officialMutations = @(
             @{ field = 'name'; value = 'arcdps.dll' },
             @{ field = 'ownedByGW2Citadel'; value = $true },
-            @{ field = 'downloadUrl'; value = 'https://github.com/gameforgecollective/GW2Citadel/releases/download/test/d3d11.dll' },
+            @{ field = 'downloadUrl'; value = 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/test/d3d11.dll' },
             @{ field = 'requiresUserConfirmation'; value = $false },
             @{ field = 'requiresUserConfirmation'; value = 'true' }
         )
         foreach ($mutation in $officialMutations) {
-            $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+            $manifest = New-TestStudioManifest -Path $patcher2ManifestPath
             $manifest.officialProvider.($mutation.field) = $mutation.value
             (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
         }
 
-        $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+        $manifest = New-TestStudioManifest -Path $patcher2ManifestPath
         $manifest.published = 'false'
         (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
 
@@ -1101,7 +1134,7 @@ Describe 'Patcher 2 compatibility state and owned manifest' {
             @{ field = 'migrationAction'; value = 'disable' },
             @{ field = 'liveReception'; value = 'provided by owned extension' }
         )) {
-            $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+            $manifest = New-TestStudioManifest -Path $patcher2ManifestPath
             $manifest.optionalLegacyProviders[0].($mutation.field) = $mutation.value
             (Test-GW2CitadelPatcher2Manifest -Manifest $manifest) | Should Be $false
         }
@@ -1112,15 +1145,31 @@ Describe 'Patcher 2 compatibility state and owned manifest' {
         New-Item -ItemType Directory -Path $caseRoot | Out-Null
         $manifestPath = Join-Path $caseRoot 'manifest.json'
         $signaturePath = "$manifestPath.sig"
-        Copy-Item -LiteralPath $patcher2ManifestPath -Destination $manifestPath
-        Copy-Item -LiteralPath "$patcher2ManifestPath.sig" -Destination $signaturePath
+        $certPath = Join-Path $caseRoot 'unit-test.cer'
+        $testKey = [Security.Cryptography.ECDsaCng]::new(256)
+        $savedPin = $script:GW2CitadelPreviewPublicKeySha256
+        try {
+            $sha256 = [Security.Cryptography.HashAlgorithmName]::SHA256
+            $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=GW2Citadel unit test', $testKey, $sha256)
+            $cert = $request.CreateSelfSigned([datetimeoffset]::UtcNow.AddMinutes(-1), [datetimeoffset]::UtcNow.AddHours(1))
+            [IO.File]::WriteAllBytes($certPath, $cert.RawData)
+            $fixture = New-TestStudioManifest -Path $patcher2ManifestPath
+            $fixture.signature.publicKeySha256 = (Get-FileHash $certPath -Algorithm SHA256).Hash
+            $fixture | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+            [IO.File]::WriteAllBytes($signaturePath, $testKey.SignData([IO.File]::ReadAllBytes($manifestPath), $sha256))
 
-        $manifest = Get-GW2CitadelVerifiedPatcher2Manifest -ManifestPath $manifestPath -SignaturePath $signaturePath -PublicKeyPath $publicSigningKeyPath -AfterSnapshotAction {
-            Set-Content -LiteralPath $manifestPath -Value '{"repositoryOrigin":"https://example.invalid"}'
+            (Test-GW2CitadelManifestSignature $manifestPath $signaturePath $certPath) | Should Be $false
+            $script:GW2CitadelPreviewPublicKeySha256 = $fixture.signature.publicKeySha256
+            $manifest = Get-GW2CitadelVerifiedPatcher2Manifest -ManifestPath $manifestPath -SignaturePath $signaturePath -PublicKeyPath $certPath -AfterSnapshotAction {
+                Set-Content -LiteralPath $manifestPath -Value '{"repositoryOrigin":"https://example.invalid"}'
+            }
+            $manifest.repositoryOrigin | Should Be 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel'
+            (Get-Content -LiteralPath $manifestPath -Raw) | Should Match 'example.invalid'
+        } finally {
+            $script:GW2CitadelPreviewPublicKeySha256 = $savedPin
+            if ($cert) { $cert.Dispose() }
+            $testKey.Dispose()
         }
-
-        $manifest.repositoryOrigin | Should Be 'https://github.com/gameforgecollective/GW2Citadel'
-        (Get-Content -LiteralPath $manifestPath -Raw) | Should Match 'example.invalid'
     }
 
     It 'does not erase a staged provider plan on a later empty check' {
@@ -1268,7 +1317,7 @@ Describe 'Patcher 2 real production authorization path' {
         Set-Content -LiteralPath $clientPath -Value 'ephemeral owned client test bytes'
 
         $manifestPath = Join-Path $caseRoot 'authorized-patcher2.json'
-        $manifest = Read-GW2CitadelPatcher2Manifest -Path $patcher2ManifestPath
+        $manifest = New-TestStudioManifest -Path $patcher2ManifestPath
         $manifest.published = $true
         $manifest.dataClassification = 'non-production ephemeral signed test evidence'
         foreach ($asset in @($manifest.ownedAssets)) {
@@ -1388,6 +1437,12 @@ Describe 'Patcher 2 authoritative production-entry GW2 build observation' {
 }
 
 Describe 'Visible marker preview manifest trust boundary' {
+    It 'accepts release feeds from the studio and rejects the former publisher path' {
+        $feedPath = 'GW2Citadel/releases/latest/download/GW2Citadel-visible-marker-preview.json'
+        (Test-GW2CitadelRepositoryUrl -Url "https://github.com/Silly-Rabbit-Games-Studio/$feedPath") | Should Be $true
+        (Test-GW2CitadelRepositoryUrl -Url "https://github.com/gameforgecollective/$feedPath") | Should Be $false
+    }
+
     It 'loads as a library from an arbitrary caller directory' {
         $command = ". '$repairScript' -LibraryMode; if (-not (Get-Command Test-GW2CitadelManifest -ErrorAction SilentlyContinue)) { exit 9 }"
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $command
@@ -1395,37 +1450,37 @@ Describe 'Visible marker preview manifest trust boundary' {
         $LASTEXITCODE | Should Be 0
     }
 
-    It 'accepts only the fixed GameForge Collective repository and 64-character artifact hashes' {
-        $manifest = Read-GW2CitadelManifest -Path $previewManifestPath
+    It 'accepts only the fixed Silly Rabbit Games Studio repository and 64-character artifact hashes' {
+        $manifest = New-TestStudioManifest -Path $previewManifestPath
 
         (Test-GW2CitadelManifest -Manifest $manifest) | Should Be $true
-        $manifest.repositoryOrigin | Should Be 'https://github.com/gameforgecollective/GW2Citadel'
+        $manifest.repositoryOrigin | Should Be 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel'
         foreach ($artifact in $manifest.release.artifacts) {
             $artifact.sha256 | Should Match '^[A-Fa-f0-9]{64}$'
         }
     }
 
     It 'rejects arbitrary update URL replacement' {
-        $manifest = Read-GW2CitadelManifest -Path $previewManifestPath
+        $manifest = New-TestStudioManifest -Path $previewManifestPath
         $manifest.release.downloadUrl = 'https://example.invalid/owned.zip'
 
         { Assert-GW2CitadelManifest -Manifest $manifest } | Should Throw
     }
 
     It 'rejects a GitHub lookalike origin and malformed hashes' {
-        $manifest = Read-GW2CitadelManifest -Path $previewManifestPath
-        $manifest.repositoryOrigin = 'https://github.com.evil.invalid/gameforgecollective/GW2Citadel'
+        $manifest = New-TestStudioManifest -Path $previewManifestPath
+        $manifest.repositoryOrigin = 'https://github.com.evil.invalid/Silly-Rabbit-Games-Studio/GW2Citadel'
         $manifest.release.artifacts[0].sha256 = 'abc'
 
         (Test-GW2CitadelManifest -Manifest $manifest) | Should Be $false
     }
 
     It 'rejects nonstandard HTTPS ports even on the exact GitHub host and path' {
-        $manifest = Read-GW2CitadelManifest -Path $previewManifestPath
-        $manifest.updateFeedUrl = 'https://github.com:444/gameforgecollective/GW2Citadel/releases/latest/download/manifest.json'
+        $manifest = New-TestStudioManifest -Path $previewManifestPath
+        $manifest.updateFeedUrl = 'https://github.com:444/Silly-Rabbit-Games-Studio/GW2Citadel/releases/latest/download/manifest.json'
 
         (Test-GW2CitadelManifest -Manifest $manifest) | Should Be $false
-        (Test-GW2CitadelRepositoryUrl -Url 'https://github.com:444/gameforgecollective/GW2Citadel/releases') | Should Be $false
+        (Test-GW2CitadelRepositoryUrl -Url 'https://github.com:444/Silly-Rabbit-Games-Studio/GW2Citadel/releases') | Should Be $false
     }
 
     It 'verifies the detached signature with the pinned preview public key and rejects tampering' {
@@ -1439,7 +1494,7 @@ Describe 'Visible marker preview manifest trust boundary' {
     }
 
     It 'accepts only safe manifest-defined target scopes and relative paths for all eight components' {
-        $manifest = Read-GW2CitadelManifest -Path $previewManifestPath
+        $manifest = New-TestStudioManifest -Path $previewManifestPath
         $set = New-CompleteCompatibilitySet
         $targets = @{
             arcDPS = @('game', 'd3d11.dll'); bridge = @('game', 'arcdps_bridge.dll')
@@ -1459,7 +1514,7 @@ Describe 'Visible marker preview manifest trust boundary' {
     }
 
     It 'matches the local preview ZIP digest and validates every extracted package file' {
-        $manifest = Read-GW2CitadelManifest -Path $previewManifestPath
+        $manifest = New-TestStudioManifest -Path $previewManifestPath
         $artifact = @($manifest.release.artifacts | Where-Object { $_.name -like '*.zip' }) | Select-Object -First 1
         $archive = Join-Path $repoRoot $artifact.localPath
         $extract = Join-Path $TestDrive 'preview-extract'
@@ -1583,7 +1638,7 @@ Describe 'Updater scheduler and staging' {
         $sha = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
         $release = [pscustomobject]@{
             version = '0.2.0-preview.4'
-            downloadUrl = 'https://github.com/gameforgecollective/GW2Citadel/releases/download/v0.2.0-preview.4/GW2Citadel-preview.zip'
+            downloadUrl = 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/v0.2.0-preview.4/GW2Citadel-preview.zip'
             artifacts = @([pscustomobject]@{ name = 'GW2Citadel-preview.zip'; sha256 = $sha })
         }
         $download = { param($uri, $destination) Copy-Item -LiteralPath $source -Destination $destination }
@@ -1598,7 +1653,7 @@ Describe 'Updater scheduler and staging' {
     It 'does not stage the current or an older version' {
         $release = [pscustomobject]@{
             version = '0.2.0-preview.3'
-            downloadUrl = 'https://github.com/gameforgecollective/GW2Citadel/releases/download/v0.2.0-preview.3/GW2Citadel-preview.zip'
+            downloadUrl = 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/v0.2.0-preview.3/GW2Citadel-preview.zip'
             artifacts = @([pscustomobject]@{ name = 'GW2Citadel-preview.zip'; sha256 = ('A' * 64) })
         }
 
@@ -1617,7 +1672,7 @@ Describe 'Updater scheduler and staging' {
         $before = (Get-FileHash -LiteralPath (Join-Path $install 'GW2Citadel.dll') -Algorithm SHA256).Hash
         $release = [pscustomobject]@{
             version = '0.2.0-preview.4'
-            downloadUrl = 'https://github.com/gameforgecollective/GW2Citadel/releases/download/v0.2.0-preview.4/GW2Citadel-preview.zip'
+            downloadUrl = 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/v0.2.0-preview.4/GW2Citadel-preview.zip'
             artifacts = @([pscustomobject]@{ name = 'GW2Citadel-preview.zip'; sha256 = ('A' * 64) })
         }
 
@@ -1637,7 +1692,7 @@ Describe 'Updater scheduler and staging' {
         $before = (Get-FileHash -LiteralPath (Join-Path $install 'GW2Citadel.dll') -Algorithm SHA256).Hash
         $release = [pscustomobject]@{
             version = '0.2.0-preview.4'
-            downloadUrl = 'https://github.com/gameforgecollective/GW2Citadel/releases/download/v0.2.0-preview.4/GW2Citadel-preview.zip'
+            downloadUrl = 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/v0.2.0-preview.4/GW2Citadel-preview.zip'
             artifacts = @([pscustomobject]@{ name = 'GW2Citadel-preview.zip'; sha256 = ('A' * 64) })
         }
         $download = { param($uri, $destination) Copy-Item -LiteralPath $source -Destination $destination }
@@ -1655,7 +1710,7 @@ Describe 'Updater scheduler and staging' {
     }
 
     It 'installs an extracted hash-verified package with a recoverable backup and cache repair' {
-        $manifest = Read-GW2CitadelManifest -Path $previewManifestPath
+        $manifest = New-TestStudioManifest -Path $previewManifestPath
         $artifact = $manifest.release.artifacts[0]
         $archive = Join-Path $repoRoot $artifact.localPath
         $install = Join-Path $TestDrive 'preview-install'
@@ -1702,7 +1757,7 @@ Describe 'Updater scheduler and staging' {
     }
 
     It 'installs a pending Citadel plan only in a closed-process window' {
-        $manifest = Read-GW2CitadelManifest -Path $previewManifestPath
+        $manifest = New-TestStudioManifest -Path $previewManifestPath
         $artifact = $manifest.release.artifacts[0]
         $archive = Join-Path $repoRoot $artifact.localPath
         $plan = Join-Path $TestDrive 'pending-update.json'
@@ -2638,7 +2693,7 @@ Describe 'arcDPS and provider compatibility gate' {
     It 'uses the remote signed feed by default and polls official change metadata in production' {
         $script:feedRequests = @()
         $script:metadataCalls = 0
-        $feed = 'https://github.com/gameforgecollective/GW2Citadel/releases/latest/download/GW2Citadel-visible-marker-preview.json'
+        $feed = 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/latest/download/GW2Citadel-visible-marker-preview.json'
         $downloadManifest = {
             param($uri, $destination)
             $script:feedRequests += $uri
@@ -2767,7 +2822,7 @@ Describe 'arcDPS and provider compatibility gate' {
         $manifest = [pscustomobject]@{
             release = [pscustomobject]@{
                 version = '0.2.0-preview.6'
-                downloadUrl = 'https://github.com/gameforgecollective/GW2Citadel/releases/download/test/two-phase.zip'
+                downloadUrl = 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/test/two-phase.zip'
                 artifacts = @([pscustomobject]@{ name = 'two-phase.zip'; sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash })
             }
             compatibilitySets = @($preSet, $postSet)

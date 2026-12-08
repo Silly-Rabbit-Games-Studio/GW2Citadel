@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
@@ -16,10 +17,10 @@ public sealed class SetupWindow : Window
 {
 	private sealed record Addon(string Name, string FileName, string OfficialUrl, bool Optional = false);
 
-	private static readonly Addon[] RequiredAddons =
+	private static readonly Addon[] LegacyCombatAddons =
 	{
 		new Addon("Official arcDPS", "d3d11.dll", "https://www.deltaconnected.com/arcdps/x64"),
-		new Addon("GW2Citadel Extension", "arcdps_gw2citadel.dll", "https://github.com/gameforgecollective/GW2Citadel/releases")
+		new Addon("GW2Citadel Extension", "arcdps_gw2citadel.dll", "https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases")
 	};
 
 	private static readonly Addon[] OptionalAddons =
@@ -61,7 +62,7 @@ public sealed class SetupWindow : Window
 	public SetupWindow(UpdateNotificationMonitor? updateNotifications = null)
 	{
 		_updateNotifications = updateNotifications;
-		base.Title = "GW2Citadel Add-on Check";
+		base.Title = "GW2Citadel Optional Add-ons";
 		base.Width = 650.0;
 		base.Height = 680.0;
 		base.Background = new SolidColorBrush(Color.FromRgb(22, 28, 37));
@@ -90,14 +91,14 @@ public sealed class SetupWindow : Window
 		};
 		stackPanel.Children.Add(new TextBlock
 		{
-			Text = "SAFE ADD-ON CHECK",
+			Text = $"GW2Citadel {typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion} PERSONAL preview",
 			Foreground = new SolidColorBrush(Color.FromRgb(230, 185, 92)),
 			FontWeight = FontWeights.Bold,
 			FontSize = 18.0
 		});
 		stackPanel.Children.Add(new TextBlock
 		{
-			Text = "GW2Citadel requires only the independently owned official arcDPS loader and the original GW2Citadel extension. ArcDPS Healing Stats may remain installed as an optional legacy healing source; the owned extension does not replace its healing data. Other superseded providers can be moved safely after a preview and signed-package validation.",
+			Text = "PERSONAL runs on Windows x64 with the .NET 9 Desktop Runtime (x64). Use MORE > PERSONAL COMBAT METER to read your English combat chat. It works with arcDPS uninstalled. The file check below is for optional add-ons. Legacy extension statistics require both official arcDPS and a compatible GW2Citadel extension.",
 			Foreground = new SolidColorBrush(Color.FromRgb(190, 200, 212)),
 			TextWrapping = TextWrapping.Wrap,
 			Margin = new Thickness(0.0, 8.0, 0.0, 10.0)
@@ -114,12 +115,12 @@ public sealed class SetupWindow : Window
 		stackPanel.Children.Add(_status);
 		stackPanel.Children.Add(new TextBlock
 		{
-			Text = "OFFICIAL DOWNLOAD SOURCES",
+			Text = "OPTIONAL LEGACY EXTENSION DOWNLOADS",
 			Foreground = new SolidColorBrush(Color.FromRgb(230, 185, 92)),
 			FontWeight = FontWeights.Bold,
 			Margin = new Thickness(0.0, 14.0, 0.0, 6.0)
 		});
-		foreach (Addon addon in RequiredAddons)
+		foreach (Addon addon in LegacyCombatAddons)
 		{
 			Button button2 = new Button
 			{
@@ -200,7 +201,7 @@ public sealed class SetupWindow : Window
 			_status.Text = "Guild Wars 2 was not found in that folder.";
 			return;
 		}
-		List<string> list = RequiredAddons.Select((Addon addon) => (File.Exists(Path.Combine(folder, addon.FileName)) ? "Installed" : "Missing") + " - " + addon.Name).ToList();
+		List<string> list = LegacyCombatAddons.Select((Addon addon) => (File.Exists(Path.Combine(folder, addon.FileName)) ? "Installed" : "Not installed") + " - " + addon.Name + " (optional legacy combat)").ToList();
 		list.AddRange(OptionalAddons.Select((Addon addon) => (File.Exists(Path.Combine(folder, addon.FileName)) ? "Installed" : "Missing") + " - " + addon.Name + " (optional)"));
 		string[] legacy = AddonMigrationPlan.SupersededProviders
 			.Where(fileName => File.Exists(Path.Combine(folder, fileName)))

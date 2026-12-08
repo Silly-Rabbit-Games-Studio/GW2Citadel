@@ -111,9 +111,14 @@ public sealed class WvwApiClient
             objectives);
     }
 
-    private static int[] WorldIds(JsonElement worlds, string team) =>
-        worlds.TryGetProperty(team, out JsonElement value)
-            ? value.EnumerateArray().Select(x => x.GetInt32()).ToArray() : [];
+    private static int[] WorldIds(JsonElement worlds, string team)
+    {
+        if (!worlds.TryGetProperty(team, out JsonElement value)) return [];
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int id)) return [id];
+        if (value.ValueKind != JsonValueKind.Array) return [];
+        return value.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Number && x.TryGetInt32(out _))
+            .Select(x => x.GetInt32()).ToArray();
+    }
     private static int Score(JsonElement scores, string team) =>
         scores.TryGetProperty(team, out JsonElement value) ? value.GetInt32() : 0;
     public static CompetitiveTeam ParseTeam(string? value) => value?.ToLowerInvariant() switch

@@ -11,8 +11,8 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = [string]($project.Project.PropertyGroup.Version | Select-Object -First 1)
 }
 if ([string]::IsNullOrWhiteSpace($Version)) { throw 'The authoritative project version is missing.' }
-if ($Version -cnotmatch '^\d+\.\d+\.\d+(?:-preview\.\d+)?$') {
-    throw "Unsupported version token '$Version'. Expected MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-preview.NUMBER."
+if ($Version -cnotmatch '^\d+\.\d+\.\d+(?:\.\d+)?(?:-preview\.\d+)?$') {
+    throw "Unsupported version token '$Version'. Expected three or four numeric parts, optionally followed by -preview.NUMBER."
 }
 $artifactRoot = Join-Path $repoRoot 'artifacts'
 $previewRoot = Join-Path $artifactRoot 'preview'
@@ -106,6 +106,8 @@ Assert-PreviewBinaryVersion -RepairScriptPath $repairScriptPath -AssemblyPath (J
 $publishFiles = @(
     'GW2Citadel.exe',
     'GW2Citadel.dll',
+    'GW2Citadel.Ocr.dll',
+    'GW2Citadel.Protocol.dll',
     'GW2Citadel.deps.json',
     'GW2Citadel.runtimeconfig.json',
     'Microsoft.Web.WebView2.Core.dll',
@@ -124,6 +126,7 @@ foreach ($name in @('GW2Citadel-Self-Repair.ps1', 'GW2Citadel-ExitCrash-Fixer.ps
 $packageTrust = Join-Path $packageRoot 'trust'
 New-Item -ItemType Directory -Path $packageTrust -Force | Out-Null
 Copy-Item -LiteralPath $publicKeyPath -Destination (Join-Path $packageTrust 'visible-marker-preview-signing-public.cer')
+Copy-Item -LiteralPath $publicKeyPath -Destination (Join-Path $packageTrust 'patcher2-signing-public.cer')
 
 $patchSource = Join-Path $repoRoot 'patches\arcdps-bridge-v1.0.4-shutdown-fix'
 $patchDestination = Join-Path $packageRoot 'patches\arcdps-bridge-v1.0.4-shutdown-fix'
@@ -163,8 +166,8 @@ $manifest = [ordered]@{
         publicKeySha256 = $publicKeySha256
         detachedSignature = 'GW2Citadel-visible-marker-preview.json.sig'
     }
-    repositoryOrigin = 'https://github.com/gameforgecollective/GW2Citadel'
-    updateFeedUrl = 'https://github.com/gameforgecollective/GW2Citadel/releases/latest/download/GW2Citadel-visible-marker-preview.json'
+    repositoryOrigin = 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel'
+    updateFeedUrl = 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/latest/download/GW2Citadel-visible-marker-preview.json'
     installedVersion = $Version
     channel = 'preview'
     published = $false
@@ -175,7 +178,7 @@ $manifest = [ordered]@{
     }
     release = [ordered]@{
         version = $Version
-        downloadUrl = "https://github.com/gameforgecollective/GW2Citadel/releases/download/v$Version/$zipName"
+        downloadUrl = "https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/v$Version/$zipName"
         artifacts = @(
             [ordered]@{
                 name = $zipName

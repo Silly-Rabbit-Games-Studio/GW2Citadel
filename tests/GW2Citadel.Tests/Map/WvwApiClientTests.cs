@@ -49,4 +49,17 @@ public sealed class WvwApiClientTests
         Assert.Equal(CompetitiveTeam.Red, objective.Owner);
         Assert.Equal("guild-id", objective.GuildId);
     }
+
+    [Fact]
+    public void ParsesSingleWorldIdsWhenAllWorldsIsAbsent()
+    {
+        const string json = """
+        {"id":"1-2","worlds":{"red":1001,"green":2002,"blue":3003},
+         "scores":{"red":10,"green":20,"blue":30}}
+        """;
+
+        WvwMatchDocument match = WvwApiClient.ParseMatch(json);
+        Assert.Equal(CompetitiveTeam.Green,
+            WvwMatchResolver.Resolve(2002, match, DateTimeOffset.UtcNow).AssignedTeam);
+    }
 }

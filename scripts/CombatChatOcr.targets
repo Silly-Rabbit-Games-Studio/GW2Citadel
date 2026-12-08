@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <CombatChatOcrRoot>$(MSBuildThisFileDirectory)..\</CombatChatOcrRoot>
+    <CombatChatOcrDll>$(CombatChatOcrRoot)artifacts\native\GW2Citadel.Ocr.dll</CombatChatOcrDll>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="$(CombatChatOcrDll)" Link="GW2Citadel.Ocr.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="BuildCombatChatOcr" BeforeTargets="PrepareForBuild"
+          Inputs="$(CombatChatOcrRoot)src\GW2Citadel.Ocr\CombatChatOcr.cpp;$(MSBuildThisFileDirectory)Build-CombatChatOcr.cmd"
+          Outputs="$(CombatChatOcrDll)" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="&quot;$(MSBuildThisFileDirectory)Build-CombatChatOcr.cmd&quot;" />
+  </Target>
+</Project>

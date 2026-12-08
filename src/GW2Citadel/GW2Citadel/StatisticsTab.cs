@@ -7,5 +7,6 @@ public enum StatisticsTab
 	Boons,
 	Npcs,
 	Siege,
-	RealTime
+	RealTime,
+	Personal
 }
