@@ -1,0 +1,57 @@
+name: Publish GW2Citadel 0.2.9.6
+on:
+  push:
+    branches: [downloads/0.2.9.6]
+    paths: [.github/workflows/publish-windows-0.2.9.6.yml]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Publish and verify Windows release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: f60090ed322f6b042f1ecc5f8e93ab233657240b
+          TAG: v0.2.9.6
+          ASSET: GW2Citadel-0.2.9.6-win-x64.zip
+          BLOB: abaafb4253d101502f7d1a4bd42ae42758fd7bd6
+          SHA256: 3d7976113162411615d4114ee8a02dead34619a6ae277d1822aacb12500aca45
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/git/blobs/$BLOB" --jq .content | base64 --decode > "$ASSET"
+          printf '%s  %s\n' "$SHA256" "$ASSET" | sha256sum --check
+          cat > notes.md <<'NOTES'
+          [Download GW2Citadel 0.2.9.6 for Windows x64](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/download/v0.2.9.6/GW2Citadel-0.2.9.6-win-x64.zip)
+
+          ### Automatic app updates
+          Starting with this version, Citadel checks the studio's latest Windows release at startup and every ten minutes. A newer version downloads and verifies in the background. Choose **MORE > APP UPDATES > Restart to update** to open it while Guild Wars 2 stays running. The updated app registers a GW2Citadel Start menu shortcut for subsequent launches. For 0.2.9.5 and earlier, download this ZIP once.
+
+          ### Combat Meter
+          Select the full English combat chat with the drag selector. The meter displays the first new strike or self-heal immediately, recognizes new single-line views, and tells you when the chat is covered or unreadable. The built-in meter works without arcDPS. The optional add-on checker can find custom install folders from a running game.
+
+          ### WvW maps
+          Zone fits the active map. World fits the continent. The current GW2 map ID and floor determine which objective locations are displayed. Choose **Follow a WvW team** to see ownership without an API key. Zone shows the appropriate Mist War terrain beneath the objectives for Eternal Battlegrounds, the classic Alpine and Desert borderlands, and the Seared beta maps. Current sector outlines provide a fallback when artwork is unavailable. Seared beta objectives with known stale positions are placed on the matching landmarks. The map title can show the home team from the selected match. Ownership is refreshed every 20 seconds and map and objective definitions are rechecked within ten minutes. The map switches when Guild Wars 2 reports a different map ID.
+
+          ### Installation and verification
+          Close the previous Citadel companion, extract the entire ZIP into a new folder, and open `GW2Citadel.exe`. Requires the x64 .NET 9 Desktop Runtime and Windows English OCR for combat chat. Tested on a DirectX 11 window in windowed and borderless modes, and against public WvW match data. Live in-game combat verification remains open. This Windows ZIP is distributed through GitHub Releases. The legacy add-on patcher requires its own signed manifest.
+          NOTES
+          printf '\n**ZIP SHA-256**\n\n`%s`\n' "$SHA256" >> notes.md
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" "$ASSET" --target "$SOURCE_SHA" --title 'GW2Citadel 0.2.9.6' --notes-file notes.md --latest
+          fi
+          for attempt in {1..6}; do
+            live_tag=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+            test "$live_tag" != "$TAG" || break
+            sleep 2
+          done
+          test "$live_tag" = "$TAG"
+          export ASSET
+          digest=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets[] | select(.name == env.ASSET) | .digest')
+          test "$digest" = "sha256:$SHA256"
+          mkdir verified
+          gh release download "$TAG" --pattern "$ASSET" --dir verified
+          printf '%s  %s\n' "$SHA256" "verified/$ASSET" | sha256sum --check
