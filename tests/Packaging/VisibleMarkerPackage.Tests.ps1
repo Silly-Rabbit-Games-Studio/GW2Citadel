@@ -22,6 +22,27 @@ function New-TestStudioManifest {
     return ($text.Replace($oldOrigin, $studioOrigin) | ConvertFrom-Json)
 }
 
+function Copy-TestSignedCheckoutManifest {
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][string]$DestinationRoot)
+
+    $copy = Join-Path $DestinationRoot ([IO.Path]::GetFileName($Path))
+    Copy-Item -LiteralPath $Path -Destination $copy
+    Copy-Item -LiteralPath "$Path.sig" -Destination "$copy.sig"
+    if (-not (Test-GW2CitadelManifestSignature $copy "$copy.sig" $publicSigningKeyPath)) {
+        # The historical Windows build signed UTF-8 with BOM and CRLF. Git
+        # stores its text blobs with LF. Reproduce that checkout in TestDrive.
+        $source = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+        if ($source.repositoryOrigin -cne 'https://github.com/gameforgecollective/GW2Citadel') {
+            throw 'The current studio fixture signature is invalid.'
+        }
+        $utf8Bom = [Text.UTF8Encoding]::new($true, $true)
+        $text = [IO.File]::ReadAllText($Path, $utf8Bom)
+        [IO.File]::WriteAllText($copy, $text.Replace("`r`n", "`n").Replace("`n", "`r`n"), $utf8Bom)
+    }
+    Assert-GW2CitadelManifestSignature $copy "$copy.sig" $publicSigningKeyPath
+    return $copy
+}
+
 Describe 'Studio package manifest fixtures' -Tag PublisherPolicy {
     It 'accepts both studio manifest formats with canonical download and feed URLs' {
         $release = New-TestStudioManifest -Path $previewManifestPath
@@ -32,8 +53,8 @@ Describe 'Studio package manifest fixtures' -Tag PublisherPolicy {
 
     It 'verifies the original signature and independently checks its signed publisher' {
         foreach ($path in @($previewManifestPath, $patcher2ManifestPath)) {
-            (Test-GW2CitadelManifestSignature -ManifestPath $path -SignaturePath "$path.sig" -PublicKeyPath $publicSigningKeyPath) | Should Be $true
-            $original = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+            $copy = Copy-TestSignedCheckoutManifest -Path $path -DestinationRoot $TestDrive
+            $original = Get-Content -LiteralPath $copy -Raw | ConvertFrom-Json
             $currentPublisher = $original.repositoryOrigin -ceq 'https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel'
             if ($original.manifestVersion -eq 1) {
                 (Test-GW2CitadelManifest -Manifest $original) | Should Be $currentPublisher
@@ -1484,11 +1505,12 @@ Describe 'Visible marker preview manifest trust boundary' {
     }
 
     It 'verifies the detached signature with the pinned preview public key and rejects tampering' {
-        $signaturePath = "$previewManifestPath.sig"
-        (Test-GW2CitadelManifestSignature -ManifestPath $previewManifestPath -SignaturePath $signaturePath -PublicKeyPath $publicSigningKeyPath) | Should Be $true
+        $original = Copy-TestSignedCheckoutManifest -Path $previewManifestPath -DestinationRoot $TestDrive
+        $signaturePath = "$original.sig"
+        (Test-GW2CitadelManifestSignature -ManifestPath $original -SignaturePath $signaturePath -PublicKeyPath $publicSigningKeyPath) | Should Be $true
 
         $tampered = Join-Path $TestDrive 'tampered-manifest.json'
-        [IO.File]::WriteAllBytes($tampered, [IO.File]::ReadAllBytes($previewManifestPath) + [byte[]](32))
+        [IO.File]::WriteAllBytes($tampered, [IO.File]::ReadAllBytes($original) + [byte[]](32))
         { Assert-GW2CitadelManifestSignature -ManifestPath $tampered -SignaturePath $signaturePath -PublicKeyPath $publicSigningKeyPath } | Should Throw
         { Get-GW2CitadelVerifiedManifest -ManifestPath $previewManifestPath -SignaturePath (Join-Path $TestDrive 'missing.sig') -PublicKeyPath $publicSigningKeyPath } | Should Throw
     }
