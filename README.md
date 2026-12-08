@@ -3,15 +3,19 @@ GW2Citadel is a lightweight Windows companion overlay for Guild Wars 2. It combi
 
 GW2Citadel is an independent community project. It does not automate gameplay, control your character, or bypass Guild Wars 2 protections.
 
-## Download
+## Download GW2Citadel 0.2.9.5 for Windows
 
-Download the newest version from the [GW2Citadel Releases page](https://github.com/gameforgecollective/GW2Citadel/releases/latest).
+**[Download the Windows x64 ZIP](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/raw/19b39b8a0dd9753358d74a490e038ded1f1c973e/downloads/GW2Citadel-0.2.9.5-personal-meter-win-x64.zip)** · [Prerelease notes](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases/tag/v0.2.9.5) · [Personal meter setup](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/blob/v0.2.9.5/docs/personal-meter.md)
 
-**Current version: v0.1.54.2 - Exit Crash Hotfix**
+Use this versioned ZIP to install the prerelease. The loose executable in the repository root belongs to an older build.
 
-Download: `GW2Citadel-v0.1.54.2-Exit-Crash-Hotfix.zip`
+The built-in **Personal Combat Meter** reads damage dealt, damage taken, critical hits and self-healing from your visible English combat chat. It displays observed DPS and the largest strike. Totals refresh every 30 seconds, and Mumble Link supplies the fight timer. Personal works with arcDPS uninstalled.
 
-### Exit-crash fixer
+Map tiles can refresh after ten minutes even when you stand still. WvW map changes depend on ArenaNet publishing the updated data.
+
+**ZIP SHA-256** `61e88285b53261f988753d08ace49bd2b44c1d8004791c1f3db34594e8e9daab`
+
+### Legacy exit-crash fixer
 
 If Guild Wars 2 crashes while closing and `arcdps_lastcrash.log` identifies `arcdps_bridge.dll`, close the game and run:
 
@@ -23,7 +27,7 @@ The fixer verifies the patched DLL with SHA-256 and creates a timestamped backup
 
 ## Interface
 
-The compact combat and player table opens automatically. Use **MORE** to access:
+Statistics opens on the **Personal** tab. The **MORE** menu includes the following tools.
 
 - Combat, DPS, healing, and boons
 - NPC and WvW siege statistics
@@ -32,8 +36,6 @@ The compact combat and player table opens automatically. Use **MORE** to access:
 - Elite Insights
 - Community websites, guild resources, builds, and guides
 - Add-on checks, encounter resets, timers, and detailed columns
-
-The v0.1.54.2 hotfix adds a verified, reversible fix for the `arcdps_bridge.dll` shutdown crash. No statistics, websites, guild resources, or other tools were removed.
 
 ## Main features
 
@@ -53,19 +55,12 @@ The v0.1.54.2 hotfix adds a verified, reversible fix for the `arcdps_bridge.dll`
 
 ## Installation
 
-1. Download `GW2Citadel-v0.1.53.1-Hotfix.zip`.
-2. Extract the complete ZIP into a normal folder.
-3. Keep all included files and folders together.
-4. Run `GW2Citadel.exe`.
-5. Start Guild Wars 2.
+1. Install the Microsoft .NET 9 Desktop Runtime for Windows x64. English text recognition must be available in Windows for the chat reader.
+2. Close older copies of Citadel. Extract the whole Windows ZIP into a fresh folder and run `GW2Citadel.exe` from that folder. The overlay should show **0.2.9.5**.
+3. In Guild Wars 2, open an English combat chat tab and enable incoming and outgoing damage and healing. In Citadel, select **MORE → PERSONAL COMBAT METER → Choose chat area**, then mark the message area and return to the game.
+4. To check the meter, land a few strikes or heal yourself below full health. Compare the new chat lines with the totals after the next 30-second refresh. Fast scrolling and unclear text can cause missed hits.
 
-Guild Wars 2 and GW2Citadel should use the same administrator permission level when Mumble Link cannot be accessed.
-
-## Antivirus-friendly package
-
-The stable core package does not bundle third-party game add-on DLLs or executables. It contains no command scripts, debug symbols, logs, browser cache, or automatic binary installer. A SHA-256 manifest is included.
-
-GW2Citadel remains an unsigned community application, so reputation-based warnings are still possible. Only download it from this official repository and verify the checksum published with the release.
+Install this prerelease from the ZIP. Automatic patch delivery requires a signed update manifest from the studio.
 
 ## Optional add-ons
 
@@ -115,12 +110,11 @@ Never publish an API key or Discord webhook URL.
 - Match the administrator permission level of Guild Wars 2.
 - Restart both applications.
 
-### Combat tables are empty
+### The personal meter is empty
 
-- Confirm arcDPS is loaded.
-- Confirm the required bridge or provider is installed.
-- Check the provider's log for loading errors.
-- Enter combat after opening GW2Citadel.
+Choose the combat chat area, keep the game in focus, and generate a new hit or self-heal after the reader starts. The first screen of chat establishes a baseline. Use **Start reading** to resume a saved area. The [personal meter guide](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/blob/v0.2.9.5/docs/personal-meter.md) explains the controls and how observed DPS is calculated.
+
+The **ARC DAMAGE** and other optional squad views require a compatible provider. Check the provider log if those views stay empty.
 
 ## Safety
 
@@ -137,11 +131,13 @@ dotnet build .\src\GW2Citadel\GW2Citadel.csproj
 dotnet run --project .\src\GW2Citadel\GW2Citadel.csproj
 ```
 
+Source for this preview is available at the [v0.2.9.5 tag](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/tree/v0.2.9.5).
+
 Local settings are stored at `%LOCALAPPDATA%\GW2Citadel\settings.json`.
 
 ## Reporting problems
 
-Use the repository's [Issues page](https://github.com/gameforgecollective/GW2Citadel/issues). Include the GW2Citadel version, Windows version, game mode, installed providers, reproduction steps, and a screenshot with API keys and webhook URLs hidden.
+Use the repository's [Issues page](https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/issues). Include the GW2Citadel version, Windows version, game mode, installed providers, reproduction steps, and a screenshot with API keys and webhook URLs hidden.
 
 ## Credits and licenses
 
