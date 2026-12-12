@@ -168,17 +168,23 @@ public sealed class UpdateNotificationTests : IDisposable
         string quotedPlan = planPath.Replace("'", "''", StringComparison.Ordinal);
         string quotedMarker = markerPath.Replace("'", "''", StringComparison.Ordinal);
         string quotedDone = donePath.Replace("'", "''", StringComparison.Ordinal);
+        string logPath = Path.Combine(_root, "helper-log.txt");
+        string quotedLog = logPath.Replace("'", "''", StringComparison.Ordinal);
         File.WriteAllText(
             Path.Combine(_root, "GW2Citadel-Self-Repair.ps1"),
             $$"""
             param([switch]$InstallPendingUpdate,[string]$CurrentVersion,[string]$InstallRoot,[int]$WaitForProcessId,[string]$ArcDpsConsentPipeName)
+            trap { Add-Content -LiteralPath '{{quotedLog}}' -Value ('ERROR: ' + $_ + ' @ ' + $_.InvocationInfo.PositionMessage); break }
+            Add-Content -LiteralPath '{{quotedLog}}' -Value ('started ' + $PSVersionTable.PSVersion)
             $parent = Get-Process -Id $WaitForProcessId -ErrorAction Stop
             $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $ArcDpsConsentPipeName, [IO.Pipes.PipeDirection]::InOut)
             $pipe.Connect(10000)
             $reader = [IO.StreamReader]::new($pipe, [Text.UTF8Encoding]::new($false), $false, 1024, $true)
             $writer = [IO.StreamWriter]::new($pipe, [Text.UTF8Encoding]::new($false), 1024, $true)
             $writer.AutoFlush = $true
+            Add-Content -LiteralPath '{{quotedLog}}' -Value 'connected'
             $writer.WriteLine((@{ PlanSha256 = (Get-FileHash -LiteralPath '{{quotedPlan}}' -Algorithm SHA256).Hash; Challenge = ('C' * 64) } | ConvertTo-Json -Compress))
+            Add-Content -LiteralPath '{{quotedLog}}' -Value 'challenge sent'
             $response = $reader.ReadLine() | ConvertFrom-Json
             Set-Content -LiteralPath '{{quotedMarker}}' -Value ($parent.Id.ToString() + ':' + $PID.ToString() + ':' + [string]$response.Nonce)
             $writer.WriteLine((@{ Consumed = $true; Nonce = [string]$response.Nonce } | ConvertTo-Json -Compress))
@@ -191,7 +197,15 @@ public sealed class UpdateNotificationTests : IDisposable
         confirmation.Authorize();
         var launcher = new PowerShellPendingInstallerLauncher(_root, Environment.ProcessId, "0.2.5");
 
-        launcher.Launch(confirmation);
+        try
+        {
+            launcher.Launch(confirmation);
+        }
+        catch (Exception ex)
+        {
+            string log = File.Exists(logPath) ? File.ReadAllText(logPath) : "(helper wrote no log)";
+            throw new Xunit.Sdk.XunitException("Launch failed: " + ex.GetType().Name + ": " + ex.Message + "\nHelper log:\n" + log);
+        }
 
         Assert.False(confirmation.IsAuthorized());
         string marker = File.ReadAllText(markerPath);
