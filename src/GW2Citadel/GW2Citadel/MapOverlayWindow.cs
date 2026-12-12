@@ -144,6 +144,14 @@ public sealed class MapOverlayWindow : Window
         toolbar.Children.Add(_eventsButton);
         toolbar.Children.Add(_viewButton);
         toolbar.Children.Add(layersButton);
+        var zoomOut = SmallButton("−");
+        zoomOut.ToolTip = "Zoom out (or mouse wheel)";
+        zoomOut.Click += (_, _) => ZoomBy(-1);
+        var zoomIn = SmallButton("+");
+        zoomIn.ToolTip = "Zoom in (or mouse wheel)";
+        zoomIn.Click += (_, _) => ZoomBy(1);
+        toolbar.Children.Add(zoomOut);
+        toolbar.Children.Add(zoomIn);
         _visibleMarkerStatus.VerticalAlignment = VerticalAlignment.Center;
         toolbar.Children.Add(_visibleMarkerStatus);
 
@@ -254,15 +262,11 @@ public sealed class MapOverlayWindow : Window
                 RenderVisibleMarkers();
             }
         };
-        _mapLayer.MouseWheel += (_, e) =>
+        // Wheel anywhere over the map, including WvW artwork and objective icons.
+        _mapLayer.PreviewMouseWheel += (_, e) =>
         {
-            _userChoseView = true;
-            CancelRender();
-            int zoom = _lastMarkerView?.Zoom ?? _zoom;
-            _controls = _controls with { ViewMode = MapViewMode.Local };
-            _viewButton.Content = "MAP: LOCAL";
-            _zoom = Math.Clamp(zoom + Math.Sign(e.Delta), 0, MaximumLocalZoom());
-            _lastRenderedZoom = -1;
+            if (e.Delta == 0) return;
+            ZoomBy(Math.Sign(e.Delta));
             e.Handled = true;
         };
         MouseLeftButtonDown += (_, e) =>
@@ -411,6 +415,41 @@ public sealed class MapOverlayWindow : Window
         _objectiveCanvas.RenderTransform = movement;
         _visibleMarkerCanvas.RenderTransform = movement;
         PositionPlayer(drawn, facing, follow ? 0 : dx, follow ? 0 : dy);
+    }
+
+    /// <summary>
+    /// Zooms around the player. Zooming out past the whole-zone view (for example a full
+    /// WvW borderland) switches back to the zone overview instead of stopping.
+    /// </summary>
+    private void ZoomBy(int step)
+    {
+        if (step == 0) return;
+        int zoom = _lastMarkerView?.Zoom ?? _zoom;
+        int next = Math.Clamp(zoom + step, 0, MaximumLocalZoom());
+        _userChoseView = true;
+        if (step < 0 && _controls.ViewMode == MapViewMode.Local &&
+            _metadata is { } metadata && next < MinimapLayout.FitZoom(
+                metadata.ContinentRect, new SizeD(Math.Max(1, _mapLayer.ActualWidth), Math.Max(1, _mapLayer.ActualHeight)),
+                metadata.ContinentId))
+        {
+            _controls = _controls with { ViewMode = MapViewMode.Zone };
+            _viewButton.Content = "MAP: ZONE";
+        }
+        else if (step > 0 || _controls.ViewMode == MapViewMode.Local)
+        {
+            if (_controls.ViewMode != MapViewMode.Local)
+                next = Math.Clamp(zoom + 1, 0, MaximumLocalZoom());
+            _controls = _controls with { ViewMode = MapViewMode.Local };
+            _viewButton.Content = "MAP: LOCAL";
+        }
+        else
+        {
+            return; // already showing the whole zone or world
+        }
+        CancelRender();
+        _zoom = next;
+        _lastRenderedZoom = -1;
+        StartRender(_latestMarkerState);
     }
 
     private void StartRender(MumbleState state)
