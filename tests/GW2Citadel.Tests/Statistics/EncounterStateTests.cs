@@ -39,6 +39,7 @@ public sealed class EncounterStateTests
         var state = new EncounterState();
         var me = Actor(10, "Semimira", profession: 4, team: 1, self: true);
         var ally = Actor(11, "Ally", profession: 2, team: 1);
+        state.Apply(Event(NormalizedEventKind.Agent, 0, ally)); // in your squad
         state.Apply(Event(NormalizedEventKind.Healing, 1_000, me, ally, amount: 300));
         state.Apply(Event(NormalizedEventKind.Healing, 2_000, ally, me, amount: 200));
         state.Apply(Event(NormalizedEventKind.Healing, 3_000, me, ally, amount: 100));
@@ -176,6 +177,7 @@ public sealed class EncounterStateTests
         var state = new EncounterState();
         var me = Actor(10, "Semimira", profession: 4, team: 1, self: true);
         var mate = Actor(11, "Brightwing", profession: 2, team: 1);
+        state.Apply(Event(NormalizedEventKind.Agent, 0, mate)); // in your squad
         state.Apply(BoonById(1187, 0, me, mate, 10_000));   // mate: Quickness 10 s
         state.Apply(BoonById(740, 0, me, me, 8_000));       // me: 2 stacks of Might
         state.Apply(BoonById(740, 0, me, me, 8_000));
@@ -248,6 +250,36 @@ public sealed class EncounterStateTests
         Assert.Equal(12_619, detailed[0].Damage);
         Assert.Equal("   ↳ Juvenile Blue Jellyfish (Semimira)", detailed[1].Player);
         Assert.Equal(1_508, detailed[1].Damage);
+    }
+
+    [Fact]
+    public void MetersShowYouYourSquadAndEnemiesButNotOtherAlliesOutsideTheSquad()
+    {
+        var state = new EncounterState();
+        var me = Actor(10, "Semimira", profession: 4, elite: 72, team: 1, self: true, instance: 7);
+        var squadMate = Actor(11, "Brightwing", profession: 1, team: 1, instance: 8);
+        var stranger = Actor(12, "Passerby", profession: 6, team: 1, instance: 9);
+        var strangerPet = Actor(31, "Juvenile Wolf", master: 9);
+        var enemy = Actor(20, "Enemy", profession: 2, team: 2);
+        state.Apply(Event(NormalizedEventKind.Agent, 0, me));
+        state.Apply(Event(NormalizedEventKind.Agent, 0, squadMate));
+        foreach (var attacker in new[] { me, squadMate, stranger, strangerPet })
+            state.Apply(Event(NormalizedEventKind.Damage, 1_000, attacker, enemy, amount: 100));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, enemy, me, amount: 50));
+        state.Apply(Event(NormalizedEventKind.Healing, 1_000, stranger, me, amount: 70));
+        state.Apply(BoonById(1187, 1_000, stranger, stranger, 10_000));
+
+        var snapshot = state.CreateSnapshot();
+        Assert.Equal(new[] { "Brightwing", "Enemy", "Semimira" }, snapshot.Combat.Select(x => x.Player).OrderBy(x => x));
+        Assert.Empty(snapshot.Healing);
+        Assert.Empty(snapshot.Boons);
+
+        // Someone who leaves the squad stays for the fight they were in, then drops off.
+        state.Apply(Event(NormalizedEventKind.Agent, 0, squadMate) with { AgentChangeKind = 2 });
+        Assert.Contains(state.CreateSnapshot().Combat, x => x.Player == "Brightwing");
+        state.Reset(ReceivedAt);
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, squadMate, enemy, amount: 100));
+        Assert.DoesNotContain(state.CreateSnapshot().Combat, x => x.Player == "Brightwing");
     }
 
     [Fact]
