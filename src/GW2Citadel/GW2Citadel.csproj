@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>GW2Citadel</AssemblyName>
+    <GenerateAssemblyInfo>True</GenerateAssemblyInfo>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>True</UseWPF>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+	<Version>0.2.9.6</Version>
+	<AssemblyVersion>0.2.0.0</AssemblyVersion>
+	<FileVersion>$(Version)</FileVersion>
+	<InformationalVersion>$(Version)</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>False</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <PropertyGroup>
+    <LangVersion>12.0</LangVersion>
+    <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <PropertyGroup>
+    <RootNamespace>GW2Citadel</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Remove="overlaywindow.baml" />
+    <None Remove="app.baml" />
+    <Resource Include="overlaywindow.baml" LogicalName="overlaywindow.baml" />
+    <Resource Include="app.baml" LogicalName="app.baml" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="Microsoft.Web.WebView2.Wpf">
+      <HintPath>Microsoft.Web.WebView2.Wpf.dll</HintPath>
+    </Reference>
+    <Reference Include="Microsoft.Web.WebView2.Core">
+      <HintPath>Microsoft.Web.WebView2.Core.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\GW2Citadel-Self-Repair.ps1" Link="GW2Citadel-Self-Repair.ps1" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\trust\visible-marker-preview-signing-public.cer" Link="trust\patcher2-signing-public.cer" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\GW2Citadel.Protocol\GW2Citadel.Protocol.csproj" />
+  </ItemGroup>
+  <Import Project="..\..\scripts\CombatChatOcr.targets" />
+</Project>
+

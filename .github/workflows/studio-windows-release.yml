@@ -1,0 +1,56 @@
+name: Publish versioned GW2Citadel for Windows
+on:
+  push:
+    tags: ['v[0-9]*.[0-9]*.[0-9]*.[0-9]*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - name: Verify stable version tag
+        shell: pwsh
+        run: |
+          $project = [xml](Get-Content -Raw src/GW2Citadel/GW2Citadel.csproj)
+          $version = [string]($project.Project.PropertyGroup.Version | Where-Object { $_ })
+          if ($version -notmatch '^\d+\.\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -cne "v$version") {
+            throw 'The release tag and four-part companion version must match.'
+          }
+          $sdk = dotnet --list-sdks | ForEach-Object { if ($_ -match '^(9\.\d+\.\d+) ') { [version]$Matches[1] } } | Sort-Object -Descending | Select-Object -First 1
+          if (!$sdk) { throw 'The Windows release requires the .NET 9 SDK.' }
+          @{ sdk = @{ version = $sdk.ToString() } } | ConvertTo-Json | Set-Content global.json
+      - name: Run Windows tests
+        run: dotnet test tests/GW2Citadel.Tests/GW2Citadel.Tests.csproj -c Release
+      - name: Build portable Windows release
+        shell: pwsh
+        run: ./scripts/Build-StudioRelease.ps1 -OutputDirectory "$env:RUNNER_TEMP/package" -ExpectedVersion $env:GITHUB_REF_NAME
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-archive
+          path: ${{ runner.temp }}/package/GW2Citadel-*-win-x64.zip
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-archive
+      - name: Publish stable ZIP to the app update channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          archive="GW2Citadel-${GITHUB_REF_NAME#v}-win-x64.zip"
+          test -s "$archive"
+          gh release create "$GITHUB_REF_NAME" "$archive" --verify-tag --title "GW2Citadel ${GITHUB_REF_NAME#v}" --generate-notes

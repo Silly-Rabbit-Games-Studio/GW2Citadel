@@ -1,3 +1,52 @@
+GW2Citadel 0.2.9.6
+
+- APP UPDATES automatically checks the studio's latest Windows release at startup and every ten minutes. New versions download in the background and restart on request while Guild Wars 2 stays open. Subsequent launches can use the GW2Citadel Start menu shortcut.
+
+- Windows combat capture now handles DirectX windows, with visible feedback when chat is covered, too small, or unreadable. Drag over the full combat chat to select it.
+- A single new visible strike can register without a second chat line. The first recognized event appears immediately.
+- WvW uses the active map and floor, a fitted zone overview, and map-specific public objectives. Select a team for current match ownership without an API key.
+- Zone view loads map-specific Mist War terrain beneath the objectives. It follows the game's map ID through Seared beta and regular Alpine or Desert rotations. Sector boundaries provide a fallback when the appropriate artwork is unavailable. Ownership refreshes every 20 seconds for the selected match. Map metadata and objective locations refresh within ten minutes while the app is running.
+
+GW2Citadel v0.2.6 - Updater Notice Auto-Hide Hotfix
+
+- Adds auto-hide for temporary `Compatibility pending` updater banners so the window does not stay locked in a pending warning state during long waits.
+- Keeps durable `Installed` and `Rolled back` results visible and action-priority when no action is required.
+- Preserves previous protections: fail-closed compatibility decisions, migration safety, and signed owned-manifest checks are unchanged.
+
+GW2Citadel v0.2.5 - Patcher 2 Owned Extension Testing Preview
+
+- Replaces the required legacy bridge/boon-table/Extras path with one original x64 arcdps_gw2citadel.dll.
+- Requires exactly two providers for the owned combat-data path: official arcDPS, installed separately, and the GW2Citadel Extension included in the preview ZIP.
+- Preserves separately installed ArcDPS Healing Stats as an optional legacy provider; it is not bundled, disabled, or replaced, and the owned extension does not provide live healing reception to the companion.
+- Uses documented arcDPS extension callbacks and a bounded current-user protocol-v2 named pipe.
+- Routes combat damage, boons, NPCs, siege, context, and Real Time records through one shared encounter state; ordinary per-agent ExitCombat does not reset the encounter, while SquadCombatEnd does.
+- Adds fail-closed per-component GW2 build compatibility decisions and journaled post-close disable/re-enable of the owned extension while keeping map, API, MumbleLink, settings, and saved reports available.
+- Adds a previewed transactional legacy-provider migration with exact filenames, backups, validation, recovery, and rollback; official d3d11.dll and optional ArcDPS Healing Stats are never migrated.
+- Adds signed owned-file manifests, exact SHA-256/size/target checks, fixed GitHub origin, and explicit confirmation for official arcDPS updates.
+- Packages through an explicit allowlist with a complete SHA256.txt inventory and excludes every borrowed provider DLL.
+- Keeps World Restructuring team matching, legacy home-world display, and the information panel below the map.
+
+Release gate: this local artifact is not published and is not a final release. Its signed compatibility fixture uses synthetic GW2 build 170001 evidence. Live migration, Guild Wars 2 startup, combat/boon, optional legacy-healing behavior, minimize/restore, map-change, game-exit, and diagnostics gates remain NOT TESTED.
+
+GW2Citadel v0.2.0-preview.10 - Statistics Header Readability Fix
+
+- Changes all statistics column headers from low-contrast grey text to solid black lettering.
+- Keeps the light header background and adds clearer column dividers.
+- Applies the fix consistently to Combat, Healing, Boons, NPCs, Siege, and Real Time.
+
+GW2Citadel v0.2.0-preview.9 - Typed Statistics Preview
+
+- Normalizes supported ArcDPS bridge and Healing Stats events into one encounter model.
+- Adds a sixth REAL TIME tab with connection, parser, actor, combat, healing, boon, reset, and context diagnostics.
+- Caps the Real Time feed at 500 local rows and adds an independent clear action.
+- Replaces the all-columns switch with persistent ESSENTIAL, STANDARD, and DETAILED slider levels.
+- Keeps Combat, Healing, Boons, NPCs, and Siege on one encounter clock and reset.
+- Makes the statistics window minimizable, draggable, and resizable.
+- Adds a two-connection regression test to prevent duplicate subscriptions or replayed bridge events.
+- Does not bundle or require Nexus.
+
+This is a Windows testing preview. Commander, squad, WvW, target, healing, boon, minimize/restore, and shutdown behavior still require in-game confirmation before a final release.
+
 GW2Citadel v0.1.54.2 - Exit Crash Hotfix
 
 - Fixes the confirmed arcdps_bridge.dll access violation that could crash Guild Wars 2 while exiting.
@@ -7,3 +56,4 @@ GW2Citadel v0.1.54.2 - Exit Crash Hotfix
 - Includes the auditable source patch, upstream attribution, and MIT license.
 
 Close Guild Wars 2 before running GW2Citadel-ExitCrash-Fixer.ps1.
+

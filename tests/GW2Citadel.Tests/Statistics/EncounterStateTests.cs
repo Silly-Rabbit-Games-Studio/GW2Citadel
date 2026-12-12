@@ -1,0 +1,151 @@
+using GW2Citadel.Statistics;
+using Xunit;
+
+namespace GW2Citadel.Tests.Statistics;
+
+public sealed class EncounterStateTests
+{
+    private static readonly DateTimeOffset ReceivedAt =
+        new(2026, 8, 9, 12, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void OneClockCalculatesDamageHealingAndBoonUptime()
+    {
+        var state = new EncounterState();
+        var player = Actor(10, "Semimira", profession: 4, elite: 55, team: 1, self: true);
+        var target = Actor(20, "Veteran Wolf");
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, player, target, amount: 1_000));
+        state.Apply(Event(NormalizedEventKind.Healing, 6_000, player, player, amount: 500));
+        state.Apply(Event(
+            NormalizedEventKind.Boon,
+            6_000,
+            player,
+            player,
+            skillName: "Quickness",
+            duration: 2_500));
+
+        var snapshot = state.CreateSnapshot();
+
+        Assert.Equal(200, Assert.Single(snapshot.Combat).Dps);
+        Assert.Equal(100, Assert.Single(snapshot.Healing).Hps);
+        Assert.Equal(50, Assert.Single(snapshot.Boons).Quickness);
+        Assert.Equal(TimeSpan.FromSeconds(5), snapshot.Duration);
+        Assert.Equal(3, snapshot.RealTime.Count);
+    }
+
+    [Fact]
+    public void ResetClearsEveryEncounterTableTogether()
+    {
+        var state = new EncounterState();
+        var player = Actor(10, "Semimira", profession: 4, team: 1, self: true);
+        var npc = Actor(20, "Veteran Wolf");
+        var siege = Actor(30, "Arrow Cart");
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, player, npc, amount: 100));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_500, player, siege, amount: 25));
+        state.Apply(Event(NormalizedEventKind.Healing, 2_000, player, player, amount: 50));
+        state.Apply(Event(NormalizedEventKind.Boon, 2_000, player, player, skillName: "Might", duration: 1_000));
+
+        var populated = state.CreateSnapshot();
+        Assert.Single(populated.Combat);
+        Assert.Single(populated.Healing);
+        Assert.Single(populated.Boons);
+        Assert.Single(populated.Npcs);
+        Assert.Single(populated.Siege);
+        Assert.Equal(4, populated.RealTime.Count);
+
+        state.Reset(ReceivedAt);
+        var snapshot = state.CreateSnapshot();
+
+        Assert.Empty(snapshot.Combat);
+        Assert.Empty(snapshot.Healing);
+        Assert.Empty(snapshot.Boons);
+        Assert.Empty(snapshot.Npcs);
+        Assert.Empty(snapshot.Siege);
+        Assert.Empty(snapshot.RealTime);
+        Assert.Null(snapshot.StartedAt);
+        Assert.Null(snapshot.LastActivityAt);
+    }
+
+    [Fact]
+    public void ResetEventUsesTheSharedEncounterResetPath()
+    {
+        var state = new EncounterState();
+        var player = Actor(10, "Semimira", profession: 4, team: 1, self: true);
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, player, Actor(20, "Wolf"), amount: 100));
+        state.Apply(Event(NormalizedEventKind.Healing, 2_000, player, player, amount: 50));
+        state.Apply(Event(NormalizedEventKind.Boon, 2_000, player, player, skillName: "Might", duration: 1_000));
+
+        state.Apply(Event(NormalizedEventKind.Reset, 3_000, actor: null));
+
+        var snapshot = state.CreateSnapshot();
+        Assert.Empty(snapshot.Combat);
+        Assert.Empty(snapshot.Healing);
+        Assert.Empty(snapshot.Boons);
+        Assert.Empty(snapshot.RealTime);
+        Assert.Null(snapshot.StartedAt);
+        Assert.Null(snapshot.LastActivityAt);
+    }
+
+    [Theory]
+    [InlineData("Area")]
+    [InlineData("0")]
+    [InlineData("")]
+    public void HostilePlaceholderNeverBecomesACharacterName(string suppliedName)
+    {
+        var state = new EncounterState();
+        state.Apply(Event(NormalizedEventKind.Agent, 0, Actor(10, "Semimira", team: 1, self: true)));
+        state.Apply(Event(NormalizedEventKind.Agent, 0, Actor(20, suppliedName, profession: 2, team: 2)));
+
+        Assert.Contains(state.CreateSnapshot().Agents, x => x.DisplayName == "Enemy" && !x.IsFriendly);
+    }
+
+    [Fact]
+    public void OwnedSummonRetainsOwnRowAndOwnerProfession()
+    {
+        var state = new EncounterState();
+        var ranger = Actor(10, "Semimira", profession: 4, elite: 55, team: 1, self: true, instance: 7);
+        var pet = Actor(30, "Juvenile Rock Gazelle", master: 7);
+        var enemy = Actor(20, "Enemy", profession: 2, team: 2);
+        state.Apply(Event(NormalizedEventKind.Agent, 0, ranger));
+        state.Apply(Event(NormalizedEventKind.Agent, 0, pet));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, pet, enemy, amount: 250));
+
+        var row = Assert.Single(state.CreateSnapshot().Combat);
+        Assert.Equal("Juvenile Rock Gazelle", row.Player);
+        Assert.Contains("NPC Pet/Summon", row.Profession);
+        Assert.Contains("Ranger", row.Profession);
+    }
+
+    [Fact]
+    public void InactivityUsesLastAcceptedCombatActivity()
+    {
+        var state = new EncounterState();
+        var player = Actor(10, "Semimira", profession: 4, self: true);
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, player, Actor(20, "Wolf"), amount: 100));
+
+        Assert.False(state.ShouldReset(ReceivedAt.AddMinutes(4), TimeSpan.FromMinutes(5)));
+        Assert.True(state.ShouldReset(ReceivedAt.AddMinutes(5), TimeSpan.FromMinutes(5)));
+    }
+
+    private static NormalizedCombatEvent Event(
+        NormalizedEventKind kind,
+        long time,
+        NormalizedActor? actor,
+        NormalizedActor? target = null,
+        long amount = 0,
+        string skillName = "",
+        long duration = 0) =>
+        new(kind, "test", ReceivedAt, time, actor, target, SkillName: skillName,
+            Amount: amount, DurationMilliseconds: duration);
+
+    private static NormalizedActor Actor(
+        ulong id,
+        string name,
+        uint profession = 0,
+        uint elite = 0,
+        uint team = 0,
+        bool self = false,
+        ushort instance = 0,
+        ushort master = 0) =>
+        new(id, name, profession, elite, team, self, instance, master);
+}

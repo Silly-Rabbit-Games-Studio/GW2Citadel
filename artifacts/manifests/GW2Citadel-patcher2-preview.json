@@ -1,0 +1,54 @@
+﻿{
+    "manifestVersion":  2,
+    "signature":  {
+                      "algorithm":  "ECDSA_P256_SHA256",
+                      "publicKeySha256":  "54A83EC0A3614FCCE02029AFE0CC58ECA85BD85392E70B92D31DA35143462638",
+                      "detachedSignature":  "GW2Citadel-patcher2-preview.json.sig"
+                  },
+    "repositoryOrigin":  "https://github.com/gameforgecollective/GW2Citadel",
+    "channel":  "patcher2-preview",
+    "version":  "0.2.6-patcher2-fixture",
+    "published":  false,
+    "dataClassification":  "non-production local-build preview fixture",
+    "compatibilityData":  "non-production synthetic GW2 build 170001 fixture; not live release evidence",
+    "ownedAssets":  [
+                        {
+                            "name":  "GW2Citadel.exe",
+                            "downloadUrl":  "https://github.com/gameforgecollective/GW2Citadel/releases/download/v0.2.6-patcher2-fixture/GW2Citadel.exe",
+                            "sha256":  "DD44D8C6F8923ADE019F003357122008D1B55A4C264B4C5512A3DD9C6E0A6968",
+                            "size":  156160,
+                            "target":  "install\\GW2Citadel.exe",
+                            "compatibleGw2Build":  {
+                                                       "minimum":  170001,
+                                                       "maximum":  170001
+                                                   }
+                        },
+                        {
+                            "name":  "arcdps_gw2citadel.dll",
+                            "downloadUrl":  "https://github.com/gameforgecollective/GW2Citadel/releases/download/v0.2.6-patcher2-fixture/arcdps_gw2citadel.dll",
+                            "sha256":  "112607AA9AA76E9E3EF1E914318195626E0AF4CF5347C3ADABFE11C696FCCF4D",
+                            "size":  74752,
+                            "target":  "game\\arcdps_gw2citadel.dll",
+                            "compatibleGw2Build":  {
+                                                       "minimum":  170001,
+                                                       "maximum":  170001
+                                                   }
+                        }
+                    ],
+    "officialProvider":  {
+                             "name":  "d3d11.dll",
+                             "displayName":  "Official arcDPS",
+                             "ownedByGW2Citadel":  false,
+                             "downloadUrl":  "https://www.deltaconnected.com/arcdps/x64/d3d11.dll",
+                             "requiresUserConfirmation":  true
+                         },
+    "optionalLegacyProviders":  [
+                                    {
+                                        "name":  "arcdps_healing_stats.dll",
+                                        "required":  false,
+                                        "ownedByGW2Citadel":  false,
+                                        "migrationAction":  "preserve",
+                                        "liveReception":  "not provided by owned extension"
+                                    }
+                                ]
+}

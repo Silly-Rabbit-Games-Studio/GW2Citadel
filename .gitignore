@@ -1,0 +1,12 @@
+.worktrees/
+artifacts/*
+!artifacts/manifests/
+artifacts/manifests/*
+!artifacts/manifests/GW2Citadel-visible-marker-preview.json
+!artifacts/manifests/GW2Citadel-visible-marker-preview.json.sig
+bin/
+obj/
+TestResults/
+.superpowers/
+*.user
+*.pdb

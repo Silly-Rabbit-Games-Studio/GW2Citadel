@@ -1,10 +1,45 @@
 GW2Citadel Security and Distribution Notes
 
-This core package does not bundle, download, extract, or install third-party game add-ons.
-It does not include command scripts, debug symbols, combat logs, browser cache, or third-party executables.
+Official origin and preview status
+----------------------------------
+Only use https://github.com/gameforgecollective/GW2Citadel over standard HTTPS port 443. The Task 9 Patcher 2 artifact is a testing preview, not a final release. Its locally signed owned manifest is unpublished and contains synthetic compatibility evidence; live release gates remain incomplete.
 
-Optional arcDPS providers and Elite Insights must be obtained manually from their official projects. Review those projects and their licenses before installation.
+The preview ZIP contains GW2Citadel's companion and owned arcdps_gw2citadel.dll. It does not contain official d3d11.dll or borrowed arcdps_bridge.dll, arcdps_healing_stats.dll, d3d9_arcdps_table.dll, or arcdps_unofficial_extras.dll. Official arcDPS must be obtained separately from deltaConnected.
 
-Verify this package using SHA256.txt. Every file distributed in this folder is listed there.
+Manifest trust
+--------------
+Before any owned-file URL, version, SHA-256, size, target, or compatible GW2 build is trusted, Patcher 2 validates a detached ECDSA P-256/SHA-256 signature with trust\patcher2-signing-public.cer and its pinned certificate hash. The private key is not distributed. The manifest permits exactly GW2Citadel.exe and arcdps_gw2citadel.dll as owned assets; d3d11.dll is explicitly separate and always requires user confirmation. It also declares arcdps_healing_stats.dll as optional, legacy-owned, preserved by migration, and not a live source supplied by the owned extension.
 
-Because GW2Citadel is not digitally code-signed, Windows or antivirus products may still show a reputation warning. A warning alone is not proof of malware, but users should only run files downloaded from the official Game Forge Collective GitHub repository.
+The manifest signature authenticates publisher metadata only. It is separate from Windows Authenticode. The application and ZIP are not Authenticode-signed, so reputation warnings remain possible.
+
+Callback and transport boundary
+-------------------------------
+The owned extension consumes documented arcDPS extension callbacks only. It does not scan memory, install private hooks, automate input, modify packets, or patch ArenaNet binaries. Events travel over a bounded protocol-version-2 named pipe restricted to the current Windows user and SYSTEM. The callback path is bounded and non-blocking; excess work is dropped and counted rather than blocking the game thread.
+
+ArenaNet account names, API keys, Discord webhooks, credentials, and diagnostic secrets are excluded from the transport. Character names may cross the current-user-only pipe for local statistics. Diagnostics are anonymized by default.
+
+Update and installation boundary
+--------------------------------
+Owned updates require a fixed GitHub release origin, valid manifest signature, exact SHA-256, exact size, exact target, and compatible GW2 build. Network, signature, manifest, hash, size, process, path, or compatibility failure leaves the installation unchanged. Staging is not installation.
+
+No add-on or application file is replaced while Guild Wars 2, GW2Citadel, or a relevant launcher/child process is active. Transactions use a durable write-ahead journal, same-volume atomic moves, recoverable backups, installed-file revalidation, and complete rollback on failure. Changed, unsigned, replayed, injected, downgraded, traversal, junction, and reparse-point inputs fail closed.
+
+Official arcDPS remains outside owned assets. Its official version/MD5 metadata may detect a change, but MD5 never authorizes installation. A complete download is SHA-256 hashed without execution. Replacement requires published compatibility evidence plus the visible Install verified arcDPS update confirmation bound to the exact pending plan and live app/helper process identities.
+
+Unknown GW2 builds pause combat and journal a safe disable of the installed arcdps_gw2citadel.dll. The helper moves that exact hashed DLL to its same-volume disabled path only after Guild Wars 2, relevant launcher/child processes, and GW2Citadel are closed and executable launch handles are locked. Verified compatibility uses the same journaled boundary to re-enable it. Interrupted moves are recovered from the durable journal. Map, API, MumbleLink, settings, and saved-report features remain available. ArenaNet-owned Gw2-64.exe, Gw2.exe, .dat files, and package files are read-only to GW2Citadel; only the official launcher updates the game.
+
+Migration and rollback
+----------------------
+Simplify installation detects only the exact superseded bridge, boon-table, and Extras filenames. It previews, backs up, validates, disables, and can restore them without moving or replacing d3d11.dll. It leaves optional arcdps_healing_stats.dll and arcdps_healing_stats.ini unchanged. A failure before commit restores the complete prior provider layout. No legacy provider is deleted by the migration.
+
+Local capture and privacy
+-------------------------
+Visible Marker Mirror is opt-in and processes a cropped Guild Wars 2 minimap locally. Normal operation does not save or upload gameplay frames, recognized positions, API/account data, provider data, or browser data. A diagnostic image requires separate confirmation, writes only to the exact displayed path, and contains one minimap crop rather than the full screen.
+
+Removal
+-------
+Close the launcher, Guild Wars 2, and GW2Citadel before removal. Delete the extracted preview folder. Delete %LOCALAPPDATA%\GW2Citadel\Updater and disposable %LOCALAPPDATA%\GW2Citadel\marker-cache only if staged assets, recovery backups, and caches should also be removed. Never remove Guild Wars 2 or ArenaNet files as part of GW2Citadel uninstall.
+
+Risk notice
+-----------
+GW2Citadel is independent and is not affiliated with or endorsed by ArenaNet or NCSOFT. Screen capture, overlays, and third-party add-ons may be affected by future policy or client changes. Players are responsible for current ArenaNet rules and should disable the preview if its use is disallowed.
