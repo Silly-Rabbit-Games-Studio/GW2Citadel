@@ -202,6 +202,29 @@ public sealed class EncounterStateTests
         new(NormalizedEventKind.Boon, "test", ReceivedAt, time, source, target, skillId, DurationMilliseconds: duration);
 
     [Fact]
+    public void SiegeTurretsAndSummonsOfSummonsAllCountForTheirPlayer()
+    {
+        var state = new EncounterState();
+        var engineer = Actor(10, "Gearwright", profession: 3, elite: 70, team: 1, self: true, instance: 7);
+        var mech = Actor(30, "Jade Mech", master: 7, instance: 50);
+        var mechDrone = Actor(31, "Mech Drone", master: 50);
+        var arrowCart = Actor(32, "Arrow Cart", master: 7);
+        var enemy = Actor(20, "Enemy", profession: 2, team: 2, instance: 9);
+        var enemyPet = Actor(33, "Juvenile Wolf", master: 9);
+        state.Apply(Event(NormalizedEventKind.Agent, 0, engineer));
+        state.Apply(Event(NormalizedEventKind.Agent, 0, enemy));
+        state.Apply(Event(NormalizedEventKind.Agent, 0, mech));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, mech, enemy, amount: 100));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, mechDrone, enemy, amount: 20));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, arrowCart, enemy, amount: 300));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, enemyPet, engineer, amount: 999));
+
+        var row = Assert.Single(state.CreateSnapshot().Combat);
+        Assert.Equal("Gearwright", row.Player);
+        Assert.Equal(420, row.Damage);
+    }
+
+    [Fact]
     public void EachSummonsDamageGoesToItsOwnOwnerAcrossProfessions()
     {
         var state = new EncounterState();

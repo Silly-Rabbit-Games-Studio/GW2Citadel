@@ -333,27 +333,39 @@ public sealed class EncounterState
 
     // Pets and summons of every profession (ranger pets, minions, clones, turrets, mechs, spirits...)
     // are tied to the player who owns them through arcDPS's master instance id.
+    // Anything a player creates or uses counts: pets, minions, clones, spirits, turrets, mechs, gadgets
+    // and player-manned siege. Summons of summons are followed up to the player at the top.
     private ActorIdentity? OwnerOf(ulong id, ActorIdentity identity)
     {
-        if (identity.Kind != ActorKind.Pet || !_observations.TryGetValue(id, out NormalizedActor? actor))
-            return null;
-        if (actor.MasterInstanceId == 0 || !_instances.TryGetValue(actor.MasterInstanceId, out ulong ownerId) || ownerId == id)
-            return null;
-        return Identity(ownerId);
+        ActorIdentity? owner = null;
+        ulong current = id;
+        for (int depth = 0; depth < 5; depth++)
+        {
+            ActorIdentity currentIdentity = depth == 0 ? identity : Identity(current);
+            if (currentIdentity.Kind is ActorKind.Player or ActorKind.Enemy) break;
+            if (!_observations.TryGetValue(current, out NormalizedActor? actor) || actor.MasterInstanceId == 0 ||
+                !_instances.TryGetValue(actor.MasterInstanceId, out ulong ownerId) || ownerId == current || ownerId == id)
+                break;
+            owner = Identity(ownerId);
+            current = ownerId;
+        }
+        return owner;
     }
 
     // A summon row names its owner, e.g. "Juvenile Bear (Brightwing)", so pets of different players never blur together.
     private string NameFor(ulong id, ActorIdentity identity) =>
         OwnerOf(id, identity) is { } owner ? $"{identity.DisplayName} ({owner.DisplayName})" : identity.DisplayName;
 
+    // Summon damage goes to its owner; a summon whose owner is an enemy is dropped with that enemy.
     private ulong DamageOwner(ulong id) =>
         OwnerOf(id, Identity(id)) is { } owner ? owner.AgentId : id;
 
     private bool IsListedOnDamageMeter(ulong id)
     {
         ActorIdentity identity = Identity(id);
+        // An allied summon whose owner arcDPS hasn't linked yet keeps its own row rather than vanishing.
         return identity.Kind == ActorKind.Player ||
-            (identity.Kind == ActorKind.Pet && OwnerOf(id, identity) is null && identity.IsFriendly);
+            (identity.Kind is ActorKind.Pet or ActorKind.Siege && identity.IsFriendly && OwnerOf(id, identity) is null);
     }
 
     private string ProfessionFor(ulong id, ActorIdentity identity) =>
