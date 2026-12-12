@@ -13,6 +13,14 @@ public sealed class EncounterState
         "Resolution", "Vigor", "Stability", "Aegis", "Swiftness", "Resistance"
     };
 
+    // arcDPS buff skill ids, so boons are recognized even when no (or a non-English) skill name arrives.
+    private static readonly IReadOnlyDictionary<uint, string> BoonIds = new Dictionary<uint, string>
+    {
+        [1187] = "Quickness", [30328] = "Alacrity", [740] = "Might", [717] = "Protection",
+        [725] = "Fury", [718] = "Regeneration", [873] = "Resolution", [726] = "Vigor",
+        [1122] = "Stability", [743] = "Aegis", [719] = "Swiftness", [26980] = "Resistance"
+    };
+
     private readonly ActorIdentityResolver _identityResolver = new();
     private readonly Dictionary<ulong, NormalizedActor> _observations = new();
     private readonly Dictionary<ulong, ActorIdentity> _identities = new();
@@ -117,8 +125,9 @@ public sealed class EncounterState
         var boons = boonAgents.Select(id =>
         {
             ActorIdentity identity = Identity(id);
+            // Uptime boons: % of the fight. Stacking boons (Might, Stability): average stacks.
             double Value(string name, double cap) =>
-                Math.Min(cap, _boons.GetValueOrDefault((id, name)) / (seconds * 10d));
+                Math.Min(cap, _boons.GetValueOrDefault((id, name)) / (seconds * (cap == 25 ? 1000d : 10d)));
             return new BoonStat(
                 id, identity.DisplayName, ProfessionFor(id, identity),
                 Value(BoonNames[0], 100), Value(BoonNames[1], 100), Value(BoonNames[2], 25),
@@ -180,9 +189,11 @@ public sealed class EncounterState
 
     private void AddBoon(NormalizedCombatEvent record)
     {
-        if (!BoonNames.Contains(record.SkillName, StringComparer.OrdinalIgnoreCase))
+        string? canonical = BoonIds.TryGetValue(record.SkillId, out string? byId)
+            ? byId
+            : BoonNames.FirstOrDefault(x => x.Equals(record.SkillName, StringComparison.OrdinalIgnoreCase));
+        if (canonical is null)
             return;
-        string canonical = BoonNames.First(x => x.Equals(record.SkillName, StringComparison.OrdinalIgnoreCase));
         var key = (record.Target!.Id, canonical);
         _boons[key] = _boons.GetValueOrDefault(key) + record.DurationMilliseconds;
     }

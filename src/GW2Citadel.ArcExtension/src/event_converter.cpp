@@ -68,6 +68,8 @@ std::optional<ConvertedEvent> ConvertCombat(
     std::uint64_t callback_id,
     std::uint64_t callback_revision) noexcept {
     if (event.is_activation != 0) return std::nullopt;
+    // Buff removals carry removed durations in value/buff_dmg; they are not damage.
+    if (event.is_buffremove != 0) return std::nullopt;
 
     const std::int64_t raw_amount = event.buff != 0 ? event.buff_dmg : event.value;
     if (raw_amount <= 0) return std::nullopt;

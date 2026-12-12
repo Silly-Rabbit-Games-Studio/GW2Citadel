@@ -65,6 +65,14 @@ bool PreservesBoonRecipientAndDuration() {
         converted->amount == 0;
 }
 
+bool BuffRemovalIsNeverDamage() {
+    cbtevent removal = Combat(1001, 2002, 740, 6'000);
+    removal.buff = 1;
+    removal.buff_dmg = 6'000;
+    removal.is_buffremove = 1;
+    return !Convert(removal, nullptr, nullptr, "Might").has_value();
+}
+
 bool SkillIdAloneNeverCreatesHealing() {
     cbtevent event = Combat(1001, 2002, 895, 3456);
     const auto converted = Convert(event, nullptr, nullptr, "Healing Wave");
@@ -268,6 +276,8 @@ int main() {
         return Fail("Negative callback amounts must remain unsupported rather than inferred as healing.");
     if (!PreservesBoonRecipientAndDuration())
         return Fail("Boon conversion must preserve its recipient and applied duration.");
+    if (!BuffRemovalIsNeverDamage())
+        return Fail("Buff removals must never be counted as damage.");
     if (!SkillIdAloneNeverCreatesHealing())
         return Fail("A skill id or name alone must never classify an event as healing.");
     if (!MapsOnlySupportedStateChanges())

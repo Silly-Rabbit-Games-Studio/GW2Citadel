@@ -134,6 +134,26 @@ public sealed class EncounterStateTests
     }
 
     [Fact]
+    public void BoonsFromTeammatesAndYourselfAreCountedBySkillIdWithoutNames()
+    {
+        var state = new EncounterState();
+        var me = Actor(10, "Semimira", profession: 4, team: 1, self: true);
+        var mate = Actor(11, "Brightwing", profession: 2, team: 1);
+        state.Apply(Event(NormalizedEventKind.Damage, 0, me, Actor(20, "Wolf"), amount: 1));
+        // Teammate gives you quickness for 5 of 10 s; you give yourself 10 might stacks for 10 s. No names.
+        state.Apply(BoonById(1187, 10_000, mate, me, 5_000));
+        state.Apply(BoonById(740, 10_000, me, me, 10 * 10_000));
+
+        var row = Assert.Single(state.CreateSnapshot().Boons);
+        Assert.Equal("Semimira", row.Player);
+        Assert.Equal(50, row.Quickness);
+        Assert.Equal(10, row.Might);
+    }
+
+    private static NormalizedCombatEvent BoonById(uint skillId, long time, NormalizedActor source, NormalizedActor target, long duration) =>
+        new(NormalizedEventKind.Boon, "test", ReceivedAt, time, source, target, skillId, DurationMilliseconds: duration);
+
+    [Fact]
     public void InactivityUsesLastAcceptedCombatActivity()
     {
         var state = new EncounterState();
