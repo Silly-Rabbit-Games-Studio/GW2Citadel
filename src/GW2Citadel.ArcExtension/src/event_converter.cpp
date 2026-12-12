@@ -68,6 +68,8 @@ std::optional<ConvertedEvent> ConvertCombat(
     std::uint64_t callback_id,
     std::uint64_t callback_revision) noexcept {
     if (event.is_activation != 0) return std::nullopt;
+    // Buff removals carry removed durations in value/buff_dmg; they are not damage.
+    if (event.is_buffremove != 0) return std::nullopt;
 
     const std::int64_t raw_amount = event.buff != 0 ? event.buff_dmg : event.value;
     if (raw_amount <= 0) return std::nullopt;
@@ -90,6 +92,22 @@ std::optional<ConvertedEvent> ConvertBoon(
     ConvertedEvent result = MakeBase(event, source, target, skill_name, callback_id, callback_revision);
     result.kind = ConvertedEventKind::Boon;
     result.duration_milliseconds = event.value;
+    return result;
+}
+
+// A boon stripped or cleansed. Sent as a Boon event whose state_change says it is a removal;
+// duration_milliseconds is the removed duration (0 if arcDPS gives none).
+std::optional<ConvertedEvent> ConvertBoonRemoval(
+    const cbtevent& event,
+    const ag* source,
+    const ag* target,
+    const char* skill_name,
+    std::uint64_t callback_id,
+    std::uint64_t callback_revision) noexcept {
+    if (event.dst_agent == 0) return std::nullopt;
+    ConvertedEvent result = MakeBase(event, source, target, skill_name, callback_id, callback_revision);
+    result.kind = ConvertedEventKind::Boon;
+    result.duration_milliseconds = event.value > 0 ? event.value : 0;
     return result;
 }
 
@@ -138,9 +156,44 @@ std::optional<ConvertedEvent> Convert(
         return MakeContext(ContextKind::SquadCombatEnd, event, source, callback_id, callback_revision);
     case CBTS_BUFFAPPLY:
         return ConvertBoon(event, source, target, skill_name, callback_id, callback_revision);
+    case CBTS_BUFFREMOVE_SINGLE:
+    case CBTS_BUFFREMOVE_ALL:
+        return ConvertBoonRemoval(event, source, target, skill_name, callback_id, callback_revision);
     default:
         return std::nullopt;
     }
+}
+
+std::optional<ConvertedEvent> ConvertLocalHealing(
+    const cbtevent& event,
+    const ag* source,
+    const ag* target,
+    const char* skill_name,
+    std::uint64_t callback_revision) noexcept {
+    if (callback_revision != 1) return std::nullopt;
+    if (event.is_statechange != CBTS_COMBAT || event.is_activation != 0 || event.is_buffremove != 0) return std::nullopt;
+    if (event.is_shields != 0) return std::nullopt;
+    // Only heals that involve the local player: ones they give, and ones they receive.
+    // arcDPS does not report heals between two other players.
+    if (source == nullptr) return std::nullopt;
+    const bool by_me = source->self != 0;
+    const bool on_me = target != nullptr && target->self != 0;
+    if (!by_me && !on_me) return std::nullopt;
+
+    std::int64_t healed = 0;
+    if (event.buff == 0) {
+        // Strike results 0-2 are normal, critical and glancing hits.
+        if (event.result > 2 || event.value <= 0) return std::nullopt;
+        healed = event.value;
+    } else {
+        if (event.buff_dmg <= 0) return std::nullopt;
+        healed = event.buff_dmg;
+    }
+
+    ConvertedEvent result = MakeBase(event, source, target, skill_name, 0, callback_revision);
+    result.kind = ConvertedEventKind::Healing;
+    result.amount = healed;
+    return result;
 }
 
 std::optional<ConvertedEvent> ConvertAgent(

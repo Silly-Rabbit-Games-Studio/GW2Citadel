@@ -23,6 +23,7 @@ public sealed record UpdateNotification(
     bool RequiresConfirmation = false,
     string ActionLabel = "")
 {
+    public const string CombatReadyTitle = "Combat compatibility verified";
     public const string OfficialArcDpsActionLabel = "Install verified arcDPS update";
     public const string UnknownBuildMessage =
         "GW2 update detected - combat temporarily paused; maps and API remain available.";
@@ -50,7 +51,7 @@ public sealed record UpdateNotification(
         return decision.CanRunCombat
             ? new(
                 UpdateNotificationKind.Verified,
-                "Combat compatibility verified",
+                CombatReadyTitle,
                 "GW2, official arcDPS, and the GW2Citadel extension passed compatibility checks.")
             : new(
                 UpdateNotificationKind.CompatibilityPending,

@@ -14,6 +14,8 @@ public partial class App : Application
 	private UpdateApplicationLifetime? _updates;
 	private OwnedProviderSession? _combatSession;
 	private string? _restartExecutable;
+	private readonly System.Threading.CancellationTokenSource _patcherStop = new();
+	private ArcDpsPatcher? _arcDpsPatcher;
 	internal StudioUpdateService? StudioUpdates { get; private set; }
 
 	protected override void OnStartup(StartupEventArgs e)
@@ -23,7 +25,7 @@ public partial class App : Application
 			string.Equals(argument, "--package-smoke-test", StringComparison.Ordinal));
 		_updates = packageSmoke
 			? UpdateApplicationLifetime.CreatePackageSmoke()
-			: UpdateApplicationLifetime.CreateDefault();
+			: UpdateApplicationLifetime.CreateBuiltInPlugin();
 		if (!_updates.Start())
 		{
 			_updates = null;
@@ -45,6 +47,52 @@ public partial class App : Application
 		if (!packageSmoke && Array.IndexOf(e.Args, "--complete-app-update") >= 0)
 			RefreshStartMenuShortcut();
 		_combatSession.TryStart();
+		if (!packageSmoke)
+		{
+			KeepPluginUpdated();
+			_arcDpsPatcher = ArcDpsPatcher.CreateDefault();
+			_ = PatchArcDpsLoopAsync(_arcDpsPatcher, _patcherStop.Token);
+		}
+	}
+
+	/// <summary>
+	/// Citadel's own auto-patcher for official arcDPS: checks deltaconnected's published
+	/// checksum at startup and every 15 minutes, stages a verified new build, and swaps it
+	/// in whenever Guild Wars 2 is closed (otherwise when Citadel exits).
+	/// </summary>
+	private static async System.Threading.Tasks.Task PatchArcDpsLoopAsync(ArcDpsPatcher patcher, System.Threading.CancellationToken token)
+	{
+		while (!token.IsCancellationRequested)
+		{
+			try
+			{
+				string? folder = SettingsStore.LoadOrCreate().PluginGameFolder;
+				if (folder != null && await patcher.StageIfNewerAsync(folder, installIfMissing: false, token).ConfigureAwait(false))
+					patcher.ApplyStaged(folder, GameDetector.IsRunning, DateTimeOffset.Now);
+			}
+			catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+			catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
+				or System.Net.Http.HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+			{
+				// Try again on the next check; the setup window shows the current state.
+			}
+			try { await System.Threading.Tasks.Task.Delay(TimeSpan.FromMinutes(15), token).ConfigureAwait(false); }
+			catch (OperationCanceledException) { return; }
+		}
+	}
+
+	/// <summary>App updates carry the newest plugin; swap it in once the game is closed.</summary>
+	private static void KeepPluginUpdated()
+	{
+		try
+		{
+			string? folder = SettingsStore.LoadOrCreate().PluginGameFolder;
+			CitadelPlugin.TryAutoUpdate(folder, CitadelPlugin.ReadBundled(), GameDetector.IsRunning, DateTimeOffset.Now);
+		}
+		catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or System.Text.Json.JsonException)
+		{
+			// Best effort: the setup window shows the plugin state and offers a manual update.
+		}
 	}
 
 	internal void RestartIntoStudioUpdate(string verifiedExecutable)
@@ -90,6 +138,18 @@ public partial class App : Application
 		try
 		{
 			StudioUpdates?.Dispose();
+			_patcherStop.Cancel();
+			if (_restartExecutable == null)
+			{
+				KeepPluginUpdated();
+				try
+				{
+					string? folder = SettingsStore.LoadOrCreate().PluginGameFolder;
+					if (folder != null && _arcDpsPatcher != null)
+						_arcDpsPatcher.ApplyStaged(folder, GameDetector.IsRunning, DateTimeOffset.Now);
+				}
+				catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
+			}
 			_combatSession?.DisposeAsync().AsTask().GetAwaiter().GetResult();
 			_updates?.StopAndLaunchInstallerAsync().GetAwaiter().GetResult();
 			if (_restartExecutable != null)

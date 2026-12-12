@@ -65,6 +65,26 @@ bool PreservesBoonRecipientAndDuration() {
         converted->amount == 0;
 }
 
+bool BoonRemovalsKeepTheirKind() {
+    cbtevent all = Combat(1001, 2002, 1187, 0);
+    all.is_statechange = CBTS_BUFFREMOVE_ALL;
+    cbtevent single = Combat(1001, 2002, 740, 3'000);
+    single.is_statechange = CBTS_BUFFREMOVE_SINGLE;
+    const auto a = Convert(all, nullptr, nullptr, nullptr);
+    const auto s = Convert(single, nullptr, nullptr, nullptr);
+    return a.has_value() && a->kind == ConvertedEventKind::Boon && a->state_change == CBTS_BUFFREMOVE_ALL &&
+        a->target.event_agent == 2002 && a->duration_milliseconds == 0 &&
+        s.has_value() && s->state_change == CBTS_BUFFREMOVE_SINGLE && s->duration_milliseconds == 3'000;
+}
+
+bool BuffRemovalIsNeverDamage() {
+    cbtevent removal = Combat(1001, 2002, 740, 6'000);
+    removal.buff = 1;
+    removal.buff_dmg = 6'000;
+    removal.is_buffremove = 1;
+    return !Convert(removal, nullptr, nullptr, "Might").has_value();
+}
+
 bool SkillIdAloneNeverCreatesHealing() {
     cbtevent event = Combat(1001, 2002, 895, 3456);
     const auto converted = Convert(event, nullptr, nullptr, "Healing Wave");
@@ -211,13 +231,67 @@ bool ConflictingEventAndCallbackAgentIdsRemainAuditable() {
         converted->target.callback_agent == 9002;
 }
 
+bool LocalHealingByThePlayerIsConverted() {
+    const ag self = Actor(1001, "Me", 3, 0, 1, true);
+    const ag ally = Actor(2002, "Ally", 2, 0, 1);
+    cbtevent direct = Combat(1001, 2002, 5503, 2400);
+    cbtevent overTime = Combat(1001, 2002, 718, 0);
+    overTime.buff = 1;
+    overTime.buff_dmg = 310;
+
+    const auto a = ConvertLocalHealing(direct, &self, &ally, "Healing Spring");
+    const auto b = ConvertLocalHealing(overTime, &self, &ally, "Regeneration");
+    return a.has_value() && a->kind == ConvertedEventKind::Healing && a->amount == 2400 &&
+        a->callback_id == 0 && std::string_view(a->skill_name.data()) == "Healing Spring" &&
+        b.has_value() && b->kind == ConvertedEventKind::Healing && b->amount == 310;
+}
+
+bool LocalHealingReceivedFromASquadmateIsConverted() {
+    const ag self = Actor(1001, "Me", 3, 0, 1, true);
+    const ag healer = Actor(3003, "Squad healer", 2, 0, 1);
+    const auto heal = ConvertLocalHealing(Combat(3003, 1001, 5503, 900), &healer, &self, "Healing Spring");
+    return heal.has_value() && heal->kind == ConvertedEventKind::Healing && heal->amount == 900 &&
+        heal->source.event_agent == 3003 && heal->target.event_agent == 1001;
+}
+
+bool LocalHealingIgnoresDamageBarrierOthersAndNonStrikes() {
+    const ag self = Actor(1001, "Me", 3, 0, 1, true);
+    const ag other = Actor(3003, "Someone else", 2, 0, 1);
+    cbtevent damage = Combat(1001, 2002, 5503, -900);
+    cbtevent barrier = Combat(1001, 2002, 5503, 900);
+    barrier.is_shields = 1;
+    const ag ally = Actor(2002, "Ally", 2, 0, 1);
+    cbtevent betweenOthers = Combat(3003, 2002, 5503, 900);
+    cbtevent blocked = Combat(1001, 2002, 5503, 900);
+    blocked.result = 3;
+    cbtevent removal = Combat(1001, 2002, 5503, 900);
+    removal.is_buffremove = 1;
+    return !ConvertLocalHealing(damage, &self, nullptr, "x").has_value() &&
+        !ConvertLocalHealing(barrier, &self, nullptr, "x").has_value() &&
+        !ConvertLocalHealing(betweenOthers, &other, &ally, "x").has_value() &&
+        !ConvertLocalHealing(betweenOthers, &other, nullptr, "x").has_value() &&
+        !ConvertLocalHealing(blocked, &self, nullptr, "x").has_value() &&
+        !ConvertLocalHealing(removal, &self, nullptr, "x").has_value() &&
+        !ConvertLocalHealing(Combat(1001, 2002, 5503, 900), nullptr, nullptr, "x").has_value();
+}
+
 } // namespace
 
 int main() {
+    if (!LocalHealingByThePlayerIsConverted())
+        return Fail("Local-callback healing by the player must become Healing events.");
+    if (!LocalHealingReceivedFromASquadmateIsConverted())
+        return Fail("Heals the player receives from squadmates must become Healing events.");
+    if (!LocalHealingIgnoresDamageBarrierOthersAndNonStrikes())
+        return Fail("Local healing conversion must ignore damage, barrier, heals between other players and non-strike results.");
     if (!NegativeAmountsRemainUnsupported())
         return Fail("Negative callback amounts must remain unsupported rather than inferred as healing.");
     if (!PreservesBoonRecipientAndDuration())
         return Fail("Boon conversion must preserve its recipient and applied duration.");
+    if (!BoonRemovalsKeepTheirKind())
+        return Fail("Boon strips and cleanses must reach the app as Boon removals.");
+    if (!BuffRemovalIsNeverDamage())
+        return Fail("Buff removals must never be counted as damage.");
     if (!SkillIdAloneNeverCreatesHealing())
         return Fail("A skill id or name alone must never classify an event as healing.");
     if (!MapsOnlySupportedStateChanges())

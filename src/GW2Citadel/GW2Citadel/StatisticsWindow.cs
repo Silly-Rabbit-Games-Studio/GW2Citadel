@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -35,6 +35,7 @@ public sealed class StatisticsWindow : Window
     public ObservableCollection<CombatRow> Combat { get; } = new();
     public ObservableCollection<HealingRow> Healing { get; } = new();
     public ObservableCollection<BoonRow> Boons { get; } = new();
+    public ObservableCollection<BoonRow> BoonUptime { get; } = new();
     public ObservableCollection<NpcRow> Npcs { get; } = new();
     public ObservableCollection<NpcRow> Siege { get; } = new();
     public ObservableCollection<RealTimeRow> RealTime { get; } = new();
@@ -66,10 +67,18 @@ public sealed class StatisticsWindow : Window
             ("Player", "Player"), ("Profession", "Profession"), ("Target", "Target"),
             ("Damage", "Damage"), ("DPS", "Dps")));
         _tabs.Items.Add(MakeTab(StatisticsTab.Healing, "HEALING", Healing,
-            ("Player", "Player"), ("Target", "Target"), ("Profession", "Profession"),
+            ("Healer", "Player"), ("Healed", "Target"), ("Profession", "Profession"),
             ("Healing skill/effect", "Skill"), ("Healing", "Healing"),
             ("HPS", "Hps"), ("Revives", "Revives")));
         _tabs.Items.Add(MakeTab(StatisticsTab.Boons, "BOONS", Boons,
+            ("Player", "Player"), ("Profession", "Profession"),
+            // Live: seconds left for each boon, stacks for Might and Stability.
+            ("Quick s", "Quickness"), ("Alac s", "Alacrity"), ("Might ×", "Might"),
+            ("Prot s", "Protection"), ("Fury s", "Fury"), ("Regen s", "Regeneration"),
+            ("Resol s", "Resolution"), ("Vigor s", "Vigor"), ("Stab ×", "Stability"),
+            ("Aegis s", "Aegis"), ("Swift s", "Swiftness"), ("Resist s", "Resistance")));
+        // Whole-fight view: % of the fight each boon was up (average stacks for Might and Stability).
+        _tabs.Items.Add(MakeTab(StatisticsTab.BoonUptime, "BOON UPTIME", BoonUptime,
             ("Player", "Player"), ("Profession", "Profession"),
             ("Quick %", "Quickness"), ("Alac %", "Alacrity"), ("Might", "Might"),
             ("Prot %", "Protection"), ("Fury %", "Fury"), ("Regen %", "Regeneration"),
@@ -118,10 +127,11 @@ public sealed class StatisticsWindow : Window
             if (_provider.ShouldReset(DateTimeOffset.UtcNow, _encounterTimeout))
                 ResetEncounter();
         };
-        _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _refreshTimer.Tick += (_, _) =>
         {
-            if (!_dirty) return;
+            // Re-render while boons are up so their columns disappear when they run out.
+            if (!_dirty && _activeBoons.Count == 0) return;
             _dirty = false;
             Render(_provider.CreateSnapshot());
         };
@@ -152,6 +162,22 @@ public sealed class StatisticsWindow : Window
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         Width = Math.Min(SystemParameters.WorkArea.Width, ColumnVisibilityPolicy.PreferredWidth(ColumnDetail));
+        ApplyLiveBoonColumns();
+    }
+
+    private IReadOnlySet<string> _activeBoons = new HashSet<string>();
+
+    // BOONS tab: a boon column shows up when someone has that boon and goes away when it runs out.
+    private void ApplyLiveBoonColumns()
+    {
+        if (!_grids.TryGetValue(StatisticsTab.Boons, out DataGrid? grid)) return;
+        foreach (DataGridColumn column in grid.Columns)
+        {
+            string property = column.SortMemberPath;
+            bool show = BoonColumnPolicy.IsVisible(property, _activeBoons) &&
+                ColumnVisibilityPolicy.IsVisible(StatisticsTab.Boons, property, ColumnDetail);
+            column.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     public void SetDetailedColumns(bool show) =>
@@ -180,6 +206,9 @@ public sealed class StatisticsWindow : Window
         Replace(Combat, _combatModule.Render(snapshot));
         Replace(Healing, _healingModule.Render(snapshot));
         Replace(Boons, _boonModule.Render(snapshot));
+        Replace(BoonUptime, StatisticsProjection.Boons(snapshot.Encounter));
+        _activeBoons = snapshot.Encounter.ActiveBoons;
+        ApplyLiveBoonColumns();
         Replace(Npcs, StatisticsProjection.Npcs(snapshot.Encounter));
         Replace(Siege, StatisticsProjection.Siege(snapshot.Encounter));
         Replace(RealTime, snapshot.RealTime.Select(x => new RealTimeRow(

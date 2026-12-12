@@ -78,9 +78,7 @@ public partial class OverlayWindow : Window
 		RefreshVersionLabel();
 		_settings = SettingsStore.LoadOrCreate();
 		_map = new MapOverlayWindow(24.0, 100.0, _settings.VisibleMarkers, _settings.WvwFollowTeamId);
-		_updateStatus = new UpdateStatusWindow(_updateNotifications);
-		_updateStatus.AttachBelow(_map);
-		_updateStatus.Show();
+		_map.AttachLiveFollow(_mumble.PeekPosition);
 		_statistics = new StatisticsWindow(_statisticsProvider, 340.0, 100.0, _settings.ColumnDetail);
 		_statistics.Personal.RestoreRegion(_settings.PersonalChatRegion);
 		_statistics.Personal.RegionSelected += region =>
@@ -90,6 +88,10 @@ public partial class OverlayWindow : Window
 		};
 		_statistics.Select(StatisticsTab.Personal);
 		_statistics.Show();
+		// Update/compatibility notices ride along under the GW2Citadel statistics window.
+		_updateStatus = new UpdateStatusWindow(_updateNotifications);
+		_updateStatus.AttachBelow(_statistics);
+		_updateStatus.Show();
 		try
 		{
 			string? previousTooltip = null;
@@ -207,6 +209,7 @@ public partial class OverlayWindow : Window
 		contextMenu.Items.Add(MakeStatisticsItem("ARCDPS / EXTENSION", StatisticsTab.Combat));
 		contextMenu.Items.Add(MakeStatisticsItem("HEALING", StatisticsTab.Healing));
 		contextMenu.Items.Add(MakeStatisticsItem("BOONS", StatisticsTab.Boons));
+		contextMenu.Items.Add(MakeStatisticsItem("BOON UPTIME", StatisticsTab.BoonUptime));
 		contextMenu.Items.Add(MakeStatisticsItem("NPCS", StatisticsTab.Npcs));
 		contextMenu.Items.Add(MakeStatisticsItem("WVW SIEGE", StatisticsTab.Siege));
 		contextMenu.Items.Add(MakeStatisticsItem("REAL TIME", StatisticsTab.RealTime));
@@ -285,6 +288,7 @@ public partial class OverlayWindow : Window
 				(object)MakeStatisticsItem("ARCDPS / EXTENSION", StatisticsTab.Combat),
 				(object)MakeStatisticsItem("HEALING", StatisticsTab.Healing),
 				(object)MakeStatisticsItem("BOONS", StatisticsTab.Boons),
+				(object)MakeStatisticsItem("BOON UPTIME", StatisticsTab.BoonUptime),
 				(object)MakeStatisticsItem("NPCS", StatisticsTab.Npcs),
 				(object)MakeStatisticsItem("WVW SIEGE", StatisticsTab.Siege),
 				(object)MakeStatisticsItem("REAL TIME", StatisticsTab.RealTime)

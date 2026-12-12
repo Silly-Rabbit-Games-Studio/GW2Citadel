@@ -34,6 +34,23 @@ public sealed class EncounterStateTests
     }
 
     [Fact]
+    public void HealingRowsShowWhoHealedWhom()
+    {
+        var state = new EncounterState();
+        var me = Actor(10, "Semimira", profession: 4, team: 1, self: true);
+        var ally = Actor(11, "Ally", profession: 2, team: 1);
+        state.Apply(Event(NormalizedEventKind.Healing, 1_000, me, ally, amount: 300));
+        state.Apply(Event(NormalizedEventKind.Healing, 2_000, ally, me, amount: 200));
+        state.Apply(Event(NormalizedEventKind.Healing, 3_000, me, ally, amount: 100));
+
+        var rows = state.CreateSnapshot().Healing;
+
+        Assert.Equal(2, rows.Count);
+        Assert.Contains(rows, x => x.Player == "Semimira" && x.Target == "Ally" && x.Healing == 400);
+        Assert.Contains(rows, x => x.Player == "Ally" && x.Target == "Semimira" && x.Healing == 200);
+    }
+
+    [Fact]
     public void ResetClearsEveryEncounterTableTogether()
     {
         var state = new EncounterState();
@@ -115,6 +132,72 @@ public sealed class EncounterStateTests
         Assert.Contains("NPC Pet/Summon", row.Profession);
         Assert.Contains("Ranger", row.Profession);
     }
+
+    [Fact]
+    public void BoonsFromTeammatesAndYourselfAreCountedBySkillIdWithoutNames()
+    {
+        var state = new EncounterState();
+        var me = Actor(10, "Semimira", profession: 4, team: 1, self: true);
+        var mate = Actor(11, "Brightwing", profession: 2, team: 1);
+        state.Apply(Event(NormalizedEventKind.Damage, 0, me, Actor(20, "Wolf"), amount: 1));
+        // Teammate gives you quickness for 5 of 10 s; you give yourself 10 might stacks for 10 s. No names.
+        state.Apply(BoonById(1187, 10_000, mate, me, 5_000));
+        state.Apply(BoonById(740, 10_000, me, me, 10 * 10_000));
+
+        var row = Assert.Single(state.CreateSnapshot().Boons);
+        Assert.Equal("Semimira", row.Player);
+        Assert.Equal(50, row.Quickness);
+        Assert.Equal(10, row.Might);
+    }
+
+    [Fact]
+    public void BoonsAppearWhileUpAndDisappearWhenTheyRunOut()
+    {
+        var state = new EncounterState();
+        var me = Actor(10, "Semimira", profession: 4, team: 1, self: true);
+        state.Apply(BoonById(1187, 0, me, me, 5_000));    // Quickness for 5 s
+        state.Apply(BoonById(740, 0, me, me, 12_000));    // Might for 12 s
+
+        Assert.Equal(new[] { "Might", "Quickness" }, state.ActiveBoonsAt(ReceivedAt.AddSeconds(1)).OrderBy(x => x));
+        Assert.Equal(new[] { "Might" }, state.ActiveBoonsAt(ReceivedAt.AddSeconds(6)));
+        Assert.Empty(state.ActiveBoonsAt(ReceivedAt.AddSeconds(13)));
+        Assert.True(BoonColumnPolicy.IsVisible("Player", new HashSet<string>()));
+        Assert.False(BoonColumnPolicy.IsVisible("Quickness", new HashSet<string>()));
+        Assert.True(BoonColumnPolicy.IsVisible("Quickness", new HashSet<string> { "Quickness" }));
+    }
+
+    [Fact]
+    public void CharacterLeavesTheBoonListAsSoonAsTheirBoonsGo()
+    {
+        var state = new EncounterState();
+        var me = Actor(10, "Semimira", profession: 4, team: 1, self: true);
+        var mate = Actor(11, "Brightwing", profession: 2, team: 1);
+        state.Apply(BoonById(1187, 0, me, mate, 10_000));   // mate: Quickness 10 s
+        state.Apply(BoonById(740, 0, me, me, 8_000));       // me: 2 stacks of Might
+        state.Apply(BoonById(740, 0, me, me, 8_000));
+        state.Apply(BoonById(1187, 0, me, me, 10_000));     // me: Quickness 10 s
+
+        var before = state.LiveBoonsAt(ReceivedAt.AddSeconds(1));
+        Assert.Equal(2, before.Count);
+        Assert.Equal(2, before.Single(x => x.Player == "Semimira").Boons["Might"]);
+        Assert.Equal(9, before.Single(x => x.Player == "Brightwing").Boons["Quickness"]);
+
+        // An enemy strips the mate's Quickness: they drop off the list at once.
+        state.Apply(BoonRemoval(1187, me, mate, EncounterState.BuffRemoveAll));
+        var after = state.LiveBoonsAt(ReceivedAt.AddSeconds(1));
+        Assert.Equal("Semimira", Assert.Single(after).Player);
+
+        // One Might stack removed; when the rest run out I drop off too.
+        state.Apply(BoonRemoval(740, me, me, EncounterState.BuffRemoveSingle));
+        Assert.Equal(1, Assert.Single(state.LiveBoonsAt(ReceivedAt.AddSeconds(1))).Boons["Might"]);
+        Assert.Empty(state.LiveBoonsAt(ReceivedAt.AddSeconds(11)));
+    }
+
+    private static NormalizedCombatEvent BoonRemoval(uint skillId, NormalizedActor source, NormalizedActor target, byte stateChange) =>
+        new(NormalizedEventKind.Boon, "test", ReceivedAt, 0, source, target, skillId, StateChange: stateChange);
+
+    private static NormalizedCombatEvent BoonById(uint skillId, long time, NormalizedActor source, NormalizedActor target, long duration) =>
+        new(NormalizedEventKind.Boon, "test", ReceivedAt, time, source, target, skillId, DurationMilliseconds: duration);
 
     [Fact]
     public void InactivityUsesLastAcceptedCombatActivity()

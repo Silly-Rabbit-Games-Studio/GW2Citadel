@@ -63,6 +63,12 @@ public:
         const char* skill_name = nullptr,
         std::uint64_t callback_id = 0,
         std::uint64_t callback_revision = 1) noexcept;
+    bool AcceptLocalHealing(
+        const cbtevent& event,
+        const ag* source = nullptr,
+        const ag* target = nullptr,
+        const char* skill_name = nullptr,
+        std::uint64_t callback_revision = 1) noexcept;
     bool AcceptAgent(
         const ag* source,
         const ag* target = nullptr,

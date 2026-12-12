@@ -5,6 +5,7 @@ public enum StatisticsTab
 	Combat,
 	Healing,
 	Boons,
+	BoonUptime,
 	Npcs,
 	Siege,
 	RealTime,

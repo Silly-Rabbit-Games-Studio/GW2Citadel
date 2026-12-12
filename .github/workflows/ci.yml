@@ -17,6 +17,14 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '9.0.x'
+      - name: Plugin native tests (CMake)
+        shell: pwsh
+        run: |
+          cmake -S src/GW2Citadel.ArcExtension -B $env:RUNNER_TEMP/plugin -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build $env:RUNNER_TEMP/plugin --config Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ctest --test-dir $env:RUNNER_TEMP/plugin -C Release --output-on-failure
       - name: Build
         run: dotnet build GW2Citadel.sln -c Release -nologo
       - name: Test
@@ -31,6 +39,14 @@ jobs:
           Write-Host "Using Pester $($pester.Version)"
           $r = Invoke-Pester -Path tests/Packaging -PassThru
           if ($r.FailedCount -gt 0) { exit 1 }
+      - name: Build test copy (portable ZIP)
+        shell: pwsh
+        run: ./scripts/Build-StudioRelease.ps1 -OutputDirectory "$env:RUNNER_TEMP/package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-copy-win-x64
+          path: ${{ runner.temp }}/package/GW2Citadel-*-win-x64.zip
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:

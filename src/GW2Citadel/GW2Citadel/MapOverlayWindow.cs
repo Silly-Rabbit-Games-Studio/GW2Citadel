@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
@@ -69,6 +69,9 @@ public sealed class MapOverlayWindow : Window
     private MapControlSettings _controls;
     private VisibleMarkerSettings _visibleMarkerSettings;
     private MumbleState _latestMarkerState;
+    private Func<MumbleState>? _readFollowPosition;
+    private bool _followGameRunning;
+    private uint _lastFollowTick;
     private volatile bool _markerWindowVisible;
     private bool _visibleMarkerStopped;
     private VisibleMarkerPresentation _visibleMarkerPresentation = new(
@@ -141,6 +144,14 @@ public sealed class MapOverlayWindow : Window
         toolbar.Children.Add(_eventsButton);
         toolbar.Children.Add(_viewButton);
         toolbar.Children.Add(layersButton);
+        var zoomIn = SmallButton("+");
+        zoomIn.ToolTip = "Zoom in (or scroll the mouse wheel over the map)";
+        zoomIn.Click += (_, _) => ZoomBy(1);
+        var zoomOut = SmallButton("−");
+        zoomOut.ToolTip = "Zoom out (zooming out far enough shows the whole map)";
+        zoomOut.Click += (_, _) => ZoomBy(-1);
+        toolbar.Children.Add(zoomIn);
+        toolbar.Children.Add(zoomOut);
         _visibleMarkerStatus.VerticalAlignment = VerticalAlignment.Center;
         toolbar.Children.Add(_visibleMarkerStatus);
 
@@ -251,15 +262,11 @@ public sealed class MapOverlayWindow : Window
                 RenderVisibleMarkers();
             }
         };
+        // A transparent background lets the mouse wheel zoom anywhere over the map, not only over drawn pixels.
+        _mapLayer.Background = Brushes.Transparent;
         _mapLayer.MouseWheel += (_, e) =>
         {
-            _userChoseView = true;
-            CancelRender();
-            int zoom = _lastMarkerView?.Zoom ?? _zoom;
-            _controls = _controls with { ViewMode = MapViewMode.Local };
-            _viewButton.Content = "MAP: LOCAL";
-            _zoom = Math.Clamp(zoom + Math.Sign(e.Delta), 0, MaximumLocalZoom());
-            _lastRenderedZoom = -1;
+            ZoomBy(Math.Sign(e.Delta));
             e.Handled = true;
         };
         MouseLeftButtonDown += (_, e) =>
@@ -348,6 +355,7 @@ public sealed class MapOverlayWindow : Window
                 StartTerrainRead(_metadata, activeView.LocationKey);
             }
         }
+        _followGameRunning = gameRunning;
         double facing = MapCoordinateConverter.FacingDegrees(state.AvatarFront);
         _playerArrow.RenderTransform = new RotateTransform(facing);
         if (_metadata is not null && _mapId == state.MapId)
@@ -355,19 +363,7 @@ public sealed class MapOverlayWindow : Window
             MapPoint current = MapCoordinateConverter.ToContinent(state.AvatarPosition, _metadata);
             if (current.IsValid)
             {
-                if (_lastRenderedPoint.IsValid && _lastMarkerView is { } drawn)
-                {
-                    double dx = (current.X - drawn.PlayerContinent.X) * drawn.PixelsPerContinentUnit;
-                    double dy = (current.Y - drawn.PlayerContinent.Y) * drawn.PixelsPerContinentUnit;
-                    bool follow = _controls.ViewMode == MapViewMode.Local;
-                    var movement = follow ? new TranslateTransform(-dx, -dy) : Transform.Identity;
-                    _mapCanvas.RenderTransform = movement;
-                    _terrainLayer.RenderTransform = movement;
-                    _sectorLayer.RenderTransform = movement;
-                    _objectiveCanvas.RenderTransform = movement;
-                    _visibleMarkerCanvas.RenderTransform = movement;
-                    PositionPlayer(drawn, facing, follow ? 0 : dx, follow ? 0 : dy);
-                }
+                MoveMapTo(current, facing);
                 _status.Text = MapStatus(_metadata.Name, current);
                 if (!locationChanged && DateTimeOffset.UtcNow < _nextTileRefresh &&
                     DateTimeOffset.UtcNow < _nextMetadataRefresh &&
@@ -376,6 +372,49 @@ public sealed class MapOverlayWindow : Window
             }
         }
         if (DateTimeOffset.UtcNow >= _retryTilesAfter) StartRender(state);
+    }
+
+    /// <summary>
+    /// Lets the map follow the player on every rendered frame instead of only on the
+    /// 100 ms status loop, so it keeps up with the game's own minimap. The reader is
+    /// only asked for the player's position; tile loading still runs on the slow loop.
+    /// </summary>
+    public void AttachLiveFollow(Func<MumbleState> readPosition)
+    {
+        _readFollowPosition = readPosition;
+        CompositionTarget.Rendering += FollowOnFrame;
+        Closed += (_, _) => CompositionTarget.Rendering -= FollowOnFrame;
+    }
+
+    private void FollowOnFrame(object? sender, EventArgs e)
+    {
+        if (_readFollowPosition is null || !_followGameRunning || !IsVisible) return;
+        MumbleState state = _readFollowPosition();
+        if (!MinimapRefreshPolicy.ShouldFollowFrame(state, _latestMarkerState, _lastFollowTick)) return;
+        _lastFollowTick = state.UiTick;
+        if (_metadata is null || _mapId != state.MapId) return;
+        MapPoint current = MapCoordinateConverter.ToContinent(state.AvatarPosition, _metadata);
+        if (!current.IsValid) return;
+        MoveMapTo(current, MapCoordinateConverter.FacingDegrees(state.AvatarFront));
+    }
+
+    private void MoveMapTo(MapPoint current, double facing)
+    {
+        if (!_lastRenderedPoint.IsValid || _lastMarkerView is not { } drawn)
+        {
+            _playerArrow.RenderTransform = new RotateTransform(facing);
+            return;
+        }
+        double dx = (current.X - drawn.PlayerContinent.X) * drawn.PixelsPerContinentUnit;
+        double dy = (current.Y - drawn.PlayerContinent.Y) * drawn.PixelsPerContinentUnit;
+        bool follow = _controls.ViewMode == MapViewMode.Local;
+        var movement = follow ? new TranslateTransform(-dx, -dy) : Transform.Identity;
+        _mapCanvas.RenderTransform = movement;
+        _terrainLayer.RenderTransform = movement;
+        _sectorLayer.RenderTransform = movement;
+        _objectiveCanvas.RenderTransform = movement;
+        _visibleMarkerCanvas.RenderTransform = movement;
+        PositionPlayer(drawn, facing, follow ? 0 : dx, follow ? 0 : dy);
     }
 
     private void StartRender(MumbleState state)
@@ -553,6 +592,32 @@ public sealed class MapOverlayWindow : Window
         _east.HorizontalAlignment = HorizontalAlignment.Right; _east.VerticalAlignment = VerticalAlignment.Center;
         _west.HorizontalAlignment = HorizontalAlignment.Left; _west.VerticalAlignment = VerticalAlignment.Center;
     }
+
+    // Zoom in or out on any map, WvW included. Zooming in from the whole-map view follows the player;
+    // zooming out past the whole-map zoom goes back to the whole-map view.
+    public void ZoomBy(int step)
+    {
+        if (step == 0) return;
+        int current = _lastMarkerView?.Zoom ?? _zoom;
+        bool overview = _controls.ViewMode != MapViewMode.Local;
+        if (overview) _overviewZoom = current;
+        if (overview && step < 0) return;
+        int target = Math.Clamp(current + step, 0, MaximumLocalZoom());
+        if (!overview && step < 0 && _overviewZoom is int fit && target < fit)
+        {
+            ApplyControls(_controls with { ViewMode = _lastMarkerView?.Mode == MapMode.Wvw ? MapViewMode.Zone : MapViewMode.World });
+            return;
+        }
+        if (!overview && target == current) return;
+        _userChoseView = true;
+        CancelRender();
+        _controls = _controls with { ViewMode = MapViewMode.Local };
+        _viewButton.Content = "MAP: LOCAL";
+        _zoom = target;
+        _lastRenderedZoom = -1;
+    }
+
+    private int? _overviewZoom;
 
     private int MaximumLocalZoom() => MinimapLayout.MaximumZoomFor(_metadata?.ContinentId ?? 1);
 

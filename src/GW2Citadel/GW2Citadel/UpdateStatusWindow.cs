@@ -26,8 +26,14 @@ public sealed class UpdateStatusWindow : Window
     private UpdateNotification? _shown;
     private UpdateNotification? _toastShown;
     private bool _toastShowsResult;
-    private Window? _map;
+    private Window? _anchor;
     private static readonly TimeSpan CompatibilityPendingAutoHide = TimeSpan.FromSeconds(18);
+    private static readonly TimeSpan CombatReadyAutoHide = TimeSpan.FromSeconds(6);
+    private DateTimeOffset? _combatReadySince;
+
+    public static bool IsCombatReady(UpdateNotification notice) =>
+        notice.Kind == UpdateNotificationKind.Verified &&
+        string.Equals(notice.Title, UpdateNotification.CombatReadyTitle, StringComparison.Ordinal);
 
     public UpdateStatusWindow(UpdateNotificationMonitor monitor)
     {
@@ -146,13 +152,13 @@ public sealed class UpdateStatusWindow : Window
         Closed += (_, _) => _refreshTimer.Stop();
     }
 
-    public void AttachBelow(Window map)
+    public void AttachBelow(Window anchor)
     {
-        _map = map ?? throw new ArgumentNullException(nameof(map));
-        _map.LocationChanged += (_, _) => PositionBelowMap();
-        _map.SizeChanged += (_, _) => PositionBelowMap();
-        _map.IsVisibleChanged += (_, _) => Visibility = _map.IsVisible ? Visibility.Visible : Visibility.Hidden;
-        PositionBelowMap();
+        _anchor = anchor ?? throw new ArgumentNullException(nameof(anchor));
+        _anchor.LocationChanged += (_, _) => PositionBelowAnchor();
+        _anchor.SizeChanged += (_, _) => PositionBelowAnchor();
+        _anchor.IsVisibleChanged += (_, _) => Visibility = _anchor.IsVisible ? Visibility.Visible : Visibility.Hidden;
+        PositionBelowAnchor();
     }
 
     public void RefreshStatus()
@@ -183,11 +189,20 @@ public sealed class UpdateStatusWindow : Window
         }
         _shown = current;
         SizeToContent = SizeToContent.Height;
-        PositionBelowMap();
+        PositionBelowAnchor();
     }
 
     private bool ShouldSuppressCompatibilityPending(UpdateNotification current)
     {
+        // "All good" needs no action: show it briefly, then get out of the way.
+        if (IsCombatReady(current) && _monitor.CurrentPlanAction is null && !_monitor.HasUnacknowledgedResult)
+        {
+            _compatibilityPendingSince = null;
+            _combatReadySince ??= DateTimeOffset.UtcNow;
+            return DateTimeOffset.UtcNow - _combatReadySince >= CombatReadyAutoHide;
+        }
+        _combatReadySince = null;
+
         if (current.Kind != UpdateNotificationKind.CompatibilityPending)
         {
             _compatibilityPendingSince = null;
@@ -244,15 +259,15 @@ public sealed class UpdateStatusWindow : Window
         _shown = notice;
     }
 
-    private void PositionBelowMap()
+    private void PositionBelowAnchor()
     {
-        if (_map is null)
+        if (_anchor is null)
             return;
-        double mapHeight = _map.ActualHeight > 0 ? _map.ActualHeight : _map.Height;
-        double mapWidth = _map.ActualWidth > 0 ? _map.ActualWidth : _map.Width;
-        Left = _map.Left;
-        Top = _map.Top + mapHeight + 6;
-        Width = Math.Max(MinWidth, mapWidth);
+        double anchorHeight = _anchor.ActualHeight > 0 ? _anchor.ActualHeight : _anchor.Height;
+        double anchorWidth = _anchor.ActualWidth > 0 ? _anchor.ActualWidth : _anchor.Width;
+        Left = _anchor.Left;
+        Top = _anchor.Top + anchorHeight + 6;
+        Width = Math.Max(MinWidth, anchorWidth);
     }
 
     private static TextBlock MakeText(FontWeight weight, double size, Brush foreground) => new()
