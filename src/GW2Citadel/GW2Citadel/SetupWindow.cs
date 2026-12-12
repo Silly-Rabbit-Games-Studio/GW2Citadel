@@ -108,7 +108,7 @@ public sealed class SetupWindow : Window
 		});
 		stackPanel.Children.Add(new TextBlock
 		{
-			Text = "The Combat Meter (MORE > COMBAT METER) works with nothing installed. The damage, healing, boon, NPC and siege tabs come from the Citadel plugin, which is built into this app: no separate download. It runs inside official arcDPS, which you install from its own page. Then press Install below with Guild Wars 2 closed.",
+			Text = "The Combat Meter (MORE > COMBAT METER) works with nothing installed. The damage, healing, boon, NPC and siege tabs come from the Citadel plugin, which is built into this app. It runs inside official arcDPS. Close Guild Wars 2 and press Install: Citadel fetches arcDPS from its official site if needed, adds the plugin, and keeps both updated after game patches.",
 			Foreground = new SolidColorBrush(Color.FromRgb(190, 200, 212)),
 			TextWrapping = TextWrapping.Wrap,
 			Margin = new Thickness(0.0, 8.0, 0.0, 10.0)
@@ -237,7 +237,7 @@ public sealed class SetupWindow : Window
 		if (!status.ArcDpsFound)
 		{
 			list.Add("");
-			list.Add("Install official arcDPS from " + CitadelPlugin.ArcDpsOfficialPage + " for the plugin to load.");
+			list.Add("Install will also download official arcDPS from " + CitadelPlugin.ArcDpsOfficialPage + ".");
 		}
 		list.Add("");
 		list.Add(GameDetector.IsRunning() ? "Guild Wars 2 is running. Close it before installing the plugin." : "File check complete. Nothing was changed.");
@@ -245,24 +245,40 @@ public sealed class SetupWindow : Window
 		_status.Text = string.Join(Environment.NewLine, list);
 	}
 
-	private void InstallPlugin()
+	private async void InstallPlugin()
 	{
 		string folder = _gameFolder.Text.Trim().Trim('"');
+		_pluginButton.IsEnabled = false;
+		string arcNote = "";
 		try
 		{
+			if (GameDetector.IsRunning())
+				throw new InvalidOperationException("Close Guild Wars 2 first, then press Install again.");
+			if (CitadelPlugin.IsGameFolder(folder) && !File.Exists(Path.Combine(folder, CitadelPlugin.ArcDpsFileName)))
+			{
+				_status.Text = "Downloading official arcDPS from deltaconnected...";
+				ArcDpsPatcher patcher = ArcDpsPatcher.CreateDefault();
+				if (await patcher.StageIfNewerAsync(folder, installIfMissing: true, default))
+				{
+					patcher.ApplyStaged(folder, GameDetector.IsRunning, DateTimeOffset.Now);
+					arcNote = " Official arcDPS was downloaded from its own site and installed.";
+				}
+			}
 			byte[] bundled = CitadelPlugin.ReadBundled()
 				?? throw new InvalidDataException("This copy of the app has no built-in plugin.");
 			string? backup = CitadelPlugin.Install(folder, bundled, GameDetector.IsRunning, DateTimeOffset.Now);
 			SettingsStore.Save(SettingsStore.LoadOrCreate() with { PluginGameFolder = folder });
 			CheckFiles();
-			_status.Text = "Citadel plugin installed." +
+			_status.Text = "Citadel plugin installed." + arcNote +
 				(backup is null ? "" : " The previous copy was saved as " + Path.GetFileName(backup) + ".") +
-				" From now on Citadel keeps it updated by itself whenever the game is closed." +
+				" From now on Citadel keeps the plugin and arcDPS updated by itself whenever the game is closed." +
 				Environment.NewLine + Environment.NewLine + _status.Text;
 		}
-		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException)
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+			or InvalidDataException or System.Net.Http.HttpRequestException or System.Threading.Tasks.TaskCanceledException)
 		{
 			_status.Text = "The plugin was not installed: " + ex.Message;
+			_pluginButton.IsEnabled = true;
 		}
 	}
 
