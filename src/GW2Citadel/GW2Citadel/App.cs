@@ -81,7 +81,7 @@ public partial class App : Application
 		}
 	}
 
-	/// <summary>App updates carry the newest plugin; swap it in once the game is closed.</summary>
+	/// <summary>App updates carry the newest plugin; swap it in right away, even mid-game (used from the next game start).</summary>
 	private static void KeepPluginUpdated()
 	{
 		try

@@ -252,9 +252,8 @@ public sealed class SetupWindow : Window
 		string arcNote = "";
 		try
 		{
-			if (GameDetector.IsRunning())
-				throw new InvalidOperationException("Close Guild Wars 2 first, then press Install again.");
-			if (CitadelPlugin.IsGameFolder(folder) && !File.Exists(Path.Combine(folder, CitadelPlugin.ArcDpsFileName)))
+			bool gameRunning = GameDetector.IsRunning();
+			if (!gameRunning && CitadelPlugin.IsGameFolder(folder) && !File.Exists(Path.Combine(folder, CitadelPlugin.ArcDpsFileName)))
 			{
 				_status.Text = "Downloading official arcDPS from deltaconnected...";
 				ArcDpsPatcher patcher = ArcDpsPatcher.CreateDefault();
@@ -271,7 +270,10 @@ public sealed class SetupWindow : Window
 			CheckFiles();
 			_status.Text = "Citadel plugin installed." + arcNote +
 				(backup is null ? "" : " The previous copy was saved as " + Path.GetFileName(backup) + ".") +
-				" From now on Citadel keeps the plugin and arcDPS updated by itself whenever the game is closed." +
+				(gameRunning ? " Guild Wars 2 is running, so it starts using the new plugin the next time you launch the game." : "") +
+				(gameRunning && !File.Exists(Path.Combine(folder, CitadelPlugin.ArcDpsFileName))
+					? " arcDPS isn't installed yet; close the game and press Install again to add it." : "") +
+				" From now on Citadel keeps the plugin updated by itself, even while you play, and updates arcDPS whenever the game is closed." +
 				Environment.NewLine + Environment.NewLine + _status.Text;
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
