@@ -28,6 +28,10 @@ public sealed class UpdateStatusWindow : Window
     private bool _toastShowsResult;
     private Window? _map;
     private static readonly TimeSpan CompatibilityPendingAutoHide = TimeSpan.FromSeconds(18);
+    private static readonly TimeSpan AllGoodAutoHide = TimeSpan.FromSeconds(8);
+    private string? _allGoodIdentity;
+    private DateTimeOffset _allGoodSince;
+    private string? _dismissedPersistent;
 
     public UpdateStatusWindow(UpdateNotificationMonitor monitor)
     {
@@ -73,7 +77,7 @@ public sealed class UpdateStatusWindow : Window
         _planActionPanel.Children.Add(_planActionMessage);
         _planActionPanel.Children.Add(_action);
 
-        var persistentContent = new StackPanel();
+        var persistentContent = new StackPanel { ToolTip = "Click to hide" };
         persistentContent.Children.Add(_persistentTitle);
         persistentContent.Children.Add(_persistentMessage);
         persistentContent.Children.Add(_planActionPanel);
@@ -84,7 +88,17 @@ public sealed class UpdateStatusWindow : Window
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(6),
             Padding = new Thickness(9, 7, 9, 7),
-            Child = persistentContent
+            Child = persistentContent,
+            Cursor = System.Windows.Input.Cursors.Hand
+        };
+        // Informational notices can be clicked away; ones that need a decision stay.
+        _persistent.MouseLeftButtonUp += (_, e) =>
+        {
+            if (e.OriginalSource is DependencyObject source && IsInside(source, _action)) return;
+            UpdateNotification current = _monitor.Current;
+            if (current.RequiresConfirmation || _monitor.CurrentPlanAction is not null) return;
+            _dismissedPersistent = current.Identity;
+            RefreshStatus();
         };
 
         _toastTitle = MakeText(FontWeights.Bold, 11, Brushes.White);
@@ -161,7 +175,10 @@ public sealed class UpdateStatusWindow : Window
         UpdateNotification? planAction = _monitor.CurrentPlanAction;
         UpdateNotification? result = _monitor.CurrentResult;
         UpdateNotification? transition = SelectTransition(_shown, current, result);
-        bool suppressPersistent = ShouldSuppressCompatibilityPending(current);
+        bool suppressPersistent = ShouldSuppressCompatibilityPending(current) ||
+            ShouldHideAllGood(current, planAction) ||
+            (planAction is null && !current.RequiresConfirmation &&
+             string.Equals(_dismissedPersistent, current.Identity, StringComparison.Ordinal));
         _persistent.Visibility = suppressPersistent ? Visibility.Collapsed : Visibility.Visible;
         _persistentTitle.Text = current.Title;
         _persistentMessage.Text = current.Message;
@@ -184,6 +201,39 @@ public sealed class UpdateStatusWindow : Window
         _shown = current;
         SizeToContent = SizeToContent.Height;
         PositionBelowMap();
+    }
+
+    /// <summary>
+    /// "Everything is fine" notices (like "Combat compatibility verified") hide on their own
+    /// after a few seconds instead of sitting over the game for the whole session.
+    /// </summary>
+    private bool ShouldHideAllGood(UpdateNotification current, UpdateNotification? planAction)
+    {
+        if (!IsAllGood(current) || planAction is not null)
+        {
+            _allGoodIdentity = null;
+            return false;
+        }
+        if (!string.Equals(_allGoodIdentity, current.Identity, StringComparison.Ordinal))
+        {
+            _allGoodIdentity = current.Identity;
+            _allGoodSince = DateTimeOffset.UtcNow;
+        }
+        return DateTimeOffset.UtcNow - _allGoodSince >= AllGoodAutoHide;
+    }
+
+    public static bool IsAllGood(UpdateNotification notice) =>
+        !notice.RequiresConfirmation &&
+        notice.Kind is UpdateNotificationKind.Verified or UpdateNotificationKind.Installed;
+
+    private static bool IsInside(DependencyObject source, DependencyObject container)
+    {
+        for (DependencyObject? node = source; node is not null;
+             node = node is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(node) : LogicalTreeHelper.GetParent(node))
+        {
+            if (ReferenceEquals(node, container)) return true;
+        }
+        return false;
     }
 
     private bool ShouldSuppressCompatibilityPending(UpdateNotification current)

@@ -15,6 +15,22 @@ public sealed class AssemblySmokeTests
             typeof(GW2Citadel.UpdateStatusWindow).Assembly);
 
     [Fact]
+    public void AllGoodNoticesAutoHideButDecisionsAndProblemsStay()
+    {
+        var verified = GW2Citadel.Updates.UpdateNotification.ForCompatibility(
+            GW2Citadel.Updates.CompatibilityDecision.ForBuiltInPlugin());
+        Assert.Equal("Combat compatibility verified", verified.Title);
+        Assert.True(GW2Citadel.UpdateStatusWindow.IsAllGood(verified));
+        Assert.True(GW2Citadel.UpdateStatusWindow.IsAllGood(GW2Citadel.Updates.UpdateNotification.ForInstalled()));
+        Assert.False(GW2Citadel.UpdateStatusWindow.IsAllGood(
+            GW2Citadel.Updates.UpdateNotification.ForOfficialArcDps("1.0")));
+        Assert.False(GW2Citadel.UpdateStatusWindow.IsAllGood(
+            GW2Citadel.Updates.UpdateNotification.ForActionRequired("Fix me")));
+        Assert.False(GW2Citadel.UpdateStatusWindow.IsAllGood(
+            GW2Citadel.Updates.UpdateNotification.ForRolledBack()));
+    }
+
+    [Fact]
     public void UpdateStatusUsesCompleteNotificationIdentityForToasts()
     {
         var first = GW2Citadel.Updates.UpdateNotification.ForActionRequired("First action");
