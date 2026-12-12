@@ -117,7 +117,7 @@ public sealed class EncounterStateTests
     }
 
     [Fact]
-    public void OwnedSummonRetainsOwnRowAndOwnerProfession()
+    public void SummonDamageIsAddedToItsOwnersRowLikeArcDps()
     {
         var state = new EncounterState();
         var ranger = Actor(10, "Semimira", profession: 4, elite: 55, team: 1, self: true, instance: 7);
@@ -126,11 +126,13 @@ public sealed class EncounterStateTests
         state.Apply(Event(NormalizedEventKind.Agent, 0, ranger));
         state.Apply(Event(NormalizedEventKind.Agent, 0, pet));
         state.Apply(Event(NormalizedEventKind.Damage, 1_000, pet, enemy, amount: 250));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_500, ranger, enemy, amount: 750));
+        state.Apply(Event(NormalizedEventKind.Damage, 2_000, enemy, ranger, amount: 400));
 
         var row = Assert.Single(state.CreateSnapshot().Combat);
-        Assert.Equal("Juvenile Rock Gazelle (Semimira)", row.Player);
-        Assert.Contains("NPC Pet/Summon", row.Profession);
-        Assert.Contains("Ranger", row.Profession);
+        Assert.Equal("Semimira", row.Player);
+        Assert.Equal("Ranger • Soulbeast", row.Profession);
+        Assert.Equal(1_000, row.Damage);
     }
 
     [Fact]
@@ -200,7 +202,7 @@ public sealed class EncounterStateTests
         new(NormalizedEventKind.Boon, "test", ReceivedAt, time, source, target, skillId, DurationMilliseconds: duration);
 
     [Fact]
-    public void EachSummonKeepsItsOwnOwnersNameAndSpecAcrossProfessions()
+    public void EachSummonsDamageGoesToItsOwnOwnerAcrossProfessions()
     {
         var state = new EncounterState();
         var druid = Actor(10, "Leafsong", profession: 4, elite: 5, team: 1, self: true, instance: 7);
@@ -212,13 +214,17 @@ public sealed class EncounterStateTests
         var enemy = Actor(20, "Enemy", profession: 2, team: 2);
         foreach (var agent in new[] { druid, untamed, reaper })
             state.Apply(Event(NormalizedEventKind.Agent, 0, agent));
-        foreach (var pet in new[] { bear, cat, minion })
-            state.Apply(Event(NormalizedEventKind.Damage, 1_000, pet, enemy, amount: 100));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, bear, enemy, amount: 100));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, cat, enemy, amount: 200));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, minion, enemy, amount: 300));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, enemy, druid, amount: 9_999));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, Actor(40, "Veteran Wolf"), druid, amount: 50));
 
         var rows = state.CreateSnapshot().Combat;
-        Assert.Contains(rows, r => r.Player == "Juvenile Bear (Leafsong)" && r.Profession.Contains("Druid"));
-        Assert.Contains(rows, r => r.Player == "Juvenile Jungle Stalker (Wildheart)" && r.Profession.Contains("Untamed"));
-        Assert.Contains(rows, r => r.Player == "Flesh Golem (Graveborn)" && r.Profession.Contains("Reaper"));
+        Assert.Equal(3, rows.Count);
+        Assert.Contains(rows, r => r.Player == "Leafsong" && r.Profession == "Ranger • Druid" && r.Damage == 100);
+        Assert.Contains(rows, r => r.Player == "Wildheart" && r.Profession == "Ranger • Untamed" && r.Damage == 200);
+        Assert.Contains(rows, r => r.Player == "Graveborn" && r.Profession == "Necromancer • Reaper" && r.Damage == 300);
     }
 
     [Fact]

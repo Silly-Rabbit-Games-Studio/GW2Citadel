@@ -100,17 +100,24 @@ public sealed class EncounterState
     public EncounterSnapshot CreateSnapshot()
     {
         double seconds = Math.Max(1, Duration.TotalSeconds);
+        // ARC DAMAGE works like arcDPS: a pet's or summon's damage is added to its owner's row,
+        // and only you, your squad/allies and their summons are listed (no enemy players, NPCs or siege).
         var combat = _damage
-            .Select(pair =>
+            .GroupBy(pair => DamageOwner(pair.Key))
+            .Where(group => IsListedOnDamageMeter(group.Key))
+            .Select(group =>
             {
-                ActorIdentity identity = Identity(pair.Key);
+                ActorIdentity identity = Identity(group.Key);
+                long amount = group.Sum(pair => pair.Value.Amount);
+                string target = group.FirstOrDefault(pair => pair.Key == group.Key).Value.Target
+                    ?? group.OrderByDescending(pair => pair.Value.Amount).First().Value.Target;
                 return new CombatStat(
-                    pair.Key,
-                    NameFor(pair.Key, identity),
-                    ProfessionFor(pair.Key, identity),
-                    pair.Value.Target,
-                    pair.Value.Amount,
-                    pair.Value.Amount / seconds);
+                    group.Key,
+                    NameFor(group.Key, identity),
+                    ProfessionFor(group.Key, identity),
+                    target,
+                    amount,
+                    amount / seconds);
             })
             .OrderByDescending(x => x.Damage)
             .ToArray();
@@ -338,6 +345,16 @@ public sealed class EncounterState
     // A summon row names its owner, e.g. "Juvenile Bear (Brightwing)", so pets of different players never blur together.
     private string NameFor(ulong id, ActorIdentity identity) =>
         OwnerOf(id, identity) is { } owner ? $"{identity.DisplayName} ({owner.DisplayName})" : identity.DisplayName;
+
+    private ulong DamageOwner(ulong id) =>
+        OwnerOf(id, Identity(id)) is { } owner ? owner.AgentId : id;
+
+    private bool IsListedOnDamageMeter(ulong id)
+    {
+        ActorIdentity identity = Identity(id);
+        return identity.Kind == ActorKind.Player ||
+            (identity.Kind == ActorKind.Pet && OwnerOf(id, identity) is null && identity.IsFriendly);
+    }
 
     private string ProfessionFor(ulong id, ActorIdentity identity) =>
         OwnerOf(id, identity) is { } owner ? $"NPC Pet/Summon - {owner.Profession}" : identity.Profession;
