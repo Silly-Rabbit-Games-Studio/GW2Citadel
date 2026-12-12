@@ -128,7 +128,7 @@ public sealed class EncounterStateTests
         state.Apply(Event(NormalizedEventKind.Damage, 1_000, pet, enemy, amount: 250));
 
         var row = Assert.Single(state.CreateSnapshot().Combat);
-        Assert.Equal("Juvenile Rock Gazelle", row.Player);
+        Assert.Equal("Juvenile Rock Gazelle (Semimira)", row.Player);
         Assert.Contains("NPC Pet/Summon", row.Profession);
         Assert.Contains("Ranger", row.Profession);
     }
@@ -198,6 +198,28 @@ public sealed class EncounterStateTests
 
     private static NormalizedCombatEvent BoonById(uint skillId, long time, NormalizedActor source, NormalizedActor target, long duration) =>
         new(NormalizedEventKind.Boon, "test", ReceivedAt, time, source, target, skillId, DurationMilliseconds: duration);
+
+    [Fact]
+    public void EachSummonKeepsItsOwnOwnersNameAndSpecAcrossProfessions()
+    {
+        var state = new EncounterState();
+        var druid = Actor(10, "Leafsong", profession: 4, elite: 5, team: 1, self: true, instance: 7);
+        var untamed = Actor(11, "Wildheart", profession: 4, elite: 72, team: 1, instance: 8);
+        var reaper = Actor(12, "Graveborn", profession: 8, elite: 34, team: 1, instance: 9);
+        var bear = Actor(30, "Juvenile Bear", master: 7);
+        var cat = Actor(31, "Juvenile Jungle Stalker", master: 8);
+        var minion = Actor(32, "Flesh Golem", master: 9);
+        var enemy = Actor(20, "Enemy", profession: 2, team: 2);
+        foreach (var agent in new[] { druid, untamed, reaper })
+            state.Apply(Event(NormalizedEventKind.Agent, 0, agent));
+        foreach (var pet in new[] { bear, cat, minion })
+            state.Apply(Event(NormalizedEventKind.Damage, 1_000, pet, enemy, amount: 100));
+
+        var rows = state.CreateSnapshot().Combat;
+        Assert.Contains(rows, r => r.Player == "Juvenile Bear (Leafsong)" && r.Profession.Contains("Druid"));
+        Assert.Contains(rows, r => r.Player == "Juvenile Jungle Stalker (Wildheart)" && r.Profession.Contains("Untamed"));
+        Assert.Contains(rows, r => r.Player == "Flesh Golem (Graveborn)" && r.Profession.Contains("Reaper"));
+    }
 
     [Fact]
     public void InactivityUsesLastAcceptedCombatActivity()

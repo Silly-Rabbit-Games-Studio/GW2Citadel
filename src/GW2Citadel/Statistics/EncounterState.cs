@@ -106,7 +106,7 @@ public sealed class EncounterState
                 ActorIdentity identity = Identity(pair.Key);
                 return new CombatStat(
                     pair.Key,
-                    identity.DisplayName,
+                    NameFor(pair.Key, identity),
                     ProfessionFor(pair.Key, identity),
                     pair.Value.Target,
                     pair.Value.Amount,
@@ -139,7 +139,7 @@ public sealed class EncounterState
             double Value(string name, double cap) =>
                 Math.Min(cap, _boons.GetValueOrDefault((id, name)) / (seconds * (cap == 25 ? 1000d : 10d)));
             return new BoonStat(
-                id, identity.DisplayName, ProfessionFor(id, identity),
+                id, NameFor(id, identity), ProfessionFor(id, identity),
                 Value(BoonNames[0], 100), Value(BoonNames[1], 100), Value(BoonNames[2], 25),
                 Value(BoonNames[3], 100), Value(BoonNames[4], 100), Value(BoonNames[5], 100),
                 Value(BoonNames[6], 100), Value(BoonNames[7], 100), Value(BoonNames[8], 25),
@@ -280,7 +280,7 @@ public sealed class EncounterState
                         ? up.Length
                         : Math.Round((up.Max() - now).TotalSeconds, 1);
                 }
-                return new LiveBoonStat(group.Key, identity.DisplayName, ProfessionFor(group.Key, identity), values);
+                return new LiveBoonStat(group.Key, NameFor(group.Key, identity), ProfessionFor(group.Key, identity), values);
             })
             .OrderBy(x => x.Player)
             .ToArray();
@@ -324,13 +324,21 @@ public sealed class EncounterState
             ? value
             : new ActorIdentity(id, "Unknown", "Unknown", ActorKind.Npc, false);
 
-    private string ProfessionFor(ulong id, ActorIdentity identity)
+    // Pets and summons of every profession (ranger pets, minions, clones, turrets, mechs, spirits...)
+    // are tied to the player who owns them through arcDPS's master instance id.
+    private ActorIdentity? OwnerOf(ulong id, ActorIdentity identity)
     {
         if (identity.Kind != ActorKind.Pet || !_observations.TryGetValue(id, out NormalizedActor? actor))
-            return identity.Profession;
-        if (actor.MasterInstanceId == 0 || !_instances.TryGetValue(actor.MasterInstanceId, out ulong ownerId))
-            return identity.Profession;
-        ActorIdentity owner = Identity(ownerId);
-        return $"NPC Pet/Summon - {owner.Profession}";
+            return null;
+        if (actor.MasterInstanceId == 0 || !_instances.TryGetValue(actor.MasterInstanceId, out ulong ownerId) || ownerId == id)
+            return null;
+        return Identity(ownerId);
     }
+
+    // A summon row names its owner, e.g. "Juvenile Bear (Brightwing)", so pets of different players never blur together.
+    private string NameFor(ulong id, ActorIdentity identity) =>
+        OwnerOf(id, identity) is { } owner ? $"{identity.DisplayName} ({owner.DisplayName})" : identity.DisplayName;
+
+    private string ProfessionFor(ulong id, ActorIdentity identity) =>
+        OwnerOf(id, identity) is { } owner ? $"NPC Pet/Summon - {owner.Profession}" : identity.Profession;
 }
