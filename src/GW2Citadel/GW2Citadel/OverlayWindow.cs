@@ -19,7 +19,7 @@ using GW2Citadel.Updates;
 
 namespace GW2Citadel;
 
-public class OverlayWindow : Window, IComponentConnector
+public partial class OverlayWindow : Window
 {
 	private static readonly Brush ConnectedBrush = new SolidColorBrush(Color.FromRgb(92, 201, 132));
 
@@ -51,11 +51,6 @@ public class OverlayWindow : Window, IComponentConnector
 
 	private bool _stayOnTop = true;
 
-	internal Button TopmostButton = null!;
-
-	internal Ellipse LinkIndicator = null!;
-
-	private bool _contentLoaded;
 
 	private Window[] Panels => new Window[3] { _map, _statistics, _updateStatus };
 
@@ -472,47 +467,6 @@ public class OverlayWindow : Window, IComponentConnector
 			{
 				panels[i].Close();
 			}
-		}
-	}
-
-	[DebuggerNonUserCode]
-	[GeneratedCode("PresentationBuildTasks", "9.0.18.0")]
-	public void InitializeComponent()
-	{
-		if (!_contentLoaded)
-		{
-			_contentLoaded = true;
-			Uri resourceLocator = new Uri("/GW2Citadel;component/overlaywindow.xaml", UriKind.Relative);
-			Application.LoadComponent(this, resourceLocator);
-		}
-	}
-
-	[DebuggerNonUserCode]
-	[GeneratedCode("PresentationBuildTasks", "9.0.18.0")]
-	[EditorBrowsable(EditorBrowsableState.Never)]
-	void IComponentConnector.Connect(int connectionId, object target)
-	{
-		switch (connectionId)
-		{
-		case 1:
-			((Border)target).MouseLeftButtonDown += DragToolbar;
-			break;
-		case 2:
-			((Button)target).Click += OpenMainMenu;
-			break;
-		case 3:
-			TopmostButton = (Button)target;
-			TopmostButton.Click += ToggleTopmost;
-			break;
-		case 4:
-			LinkIndicator = (Ellipse)target;
-			break;
-		case 5:
-			((Button)target).Click += CloseCitadel;
-			break;
-		default:
-			_contentLoaded = true;
-			break;
 		}
 	}
 }

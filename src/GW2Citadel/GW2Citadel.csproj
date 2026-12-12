@@ -6,6 +6,7 @@
     <UseWPF>True</UseWPF>
     <TargetFramework>net9.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
+    <ApplicationIcon>..\..\assets\gw2citadel-logo.ico</ApplicationIcon>
 	<Version>0.2.9.6</Version>
 	<AssemblyVersion>0.2.0.0</AssemblyVersion>
 	<FileVersion>$(Version)</FileVersion>
@@ -18,12 +19,10 @@
   </PropertyGroup>
   <PropertyGroup>
     <RootNamespace>GW2Citadel</RootNamespace>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
   </PropertyGroup>
   <ItemGroup>
-    <None Remove="overlaywindow.baml" />
-    <None Remove="app.baml" />
-    <Resource Include="overlaywindow.baml" LogicalName="overlaywindow.baml" />
-    <Resource Include="app.baml" LogicalName="app.baml" />
+    <ApplicationDefinition Include="GW2Citadel\App.xaml" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="Microsoft.Web.WebView2.Wpf">

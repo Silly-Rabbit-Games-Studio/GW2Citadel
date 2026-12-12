@@ -1,0 +1,10 @@
+<Application x:Class="GW2Citadel.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Application.Resources>
+    <ResourceDictionary>
+      <SolidColorBrush x:Key="CitadelGold" Color="#E6B95C" />
+      <SolidColorBrush x:Key="CitadelPanel" Color="#D91A2029" />
+    </ResourceDictionary>
+  </Application.Resources>
+</Application>
