@@ -39,6 +39,14 @@ jobs:
           Write-Host "Using Pester $($pester.Version)"
           $r = Invoke-Pester -Path tests/Packaging -PassThru
           if ($r.FailedCount -gt 0) { exit 1 }
+      - name: Build test copy (portable ZIP)
+        shell: pwsh
+        run: ./scripts/Build-StudioRelease.ps1 -OutputDirectory "$env:RUNNER_TEMP/package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-copy-win-x64
+          path: ${{ runner.temp }}/package/GW2Citadel-*-win-x64.zip
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
