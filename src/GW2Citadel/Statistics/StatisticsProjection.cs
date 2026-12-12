@@ -15,10 +15,12 @@ public static class StatisticsProjection
             x.Player, x.Target, x.Profession, x.Skill, Clamp(x.Healing), x.Hps, x.Revives)).ToArray();
 
     public static IReadOnlyList<BoonRow> Boons(EncounterSnapshot snapshot) =>
-        snapshot.Boons.Select(x => new BoonRow(
-            x.Player, x.Profession, x.Quickness, x.Alacrity, x.Might, x.Protection,
-            x.Fury, x.Regeneration, x.Resolution, x.Vigor, x.Stability, x.Aegis,
-            x.Swiftness, x.Resistance)).ToArray();
+        snapshot.LiveBoons.Select(x => new BoonRow(
+            x.Player, x.Profession, Live(x.Quickness), Live(x.Alacrity), Live(x.Might), Live(x.Protection),
+            Live(x.Fury), Live(x.Regeneration), Live(x.Resolution), Live(x.Vigor), Live(x.Stability), Live(x.Aegis),
+            Live(x.Swiftness), Live(x.Resistance))).ToArray();
+
+    private static double? Live(double value) => value > 0 ? value : null;
 
     public static IReadOnlyList<NpcRow> Npcs(EncounterSnapshot snapshot) =>
         snapshot.Npcs.Select(x => new NpcRow(x.Name, string.Empty, x.Type, Clamp(x.DamageTaken))).ToArray();

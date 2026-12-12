@@ -397,6 +397,7 @@ public sealed class CitadelCombatClient : IAsyncDisposable
                 2 => NormalizedEventKind.Boon,
                 3 => NormalizedEventKind.Context,
                 4 => NormalizedEventKind.Healing,
+                5 => NormalizedEventKind.BoonRemove,
                 _ => NormalizedEventKind.ParseError
             };
         if (kind == NormalizedEventKind.ParseError) return false;

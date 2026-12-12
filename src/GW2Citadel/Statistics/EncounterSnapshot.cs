@@ -29,4 +29,7 @@ public sealed record EncounterSnapshot(
     TimeSpan Duration)
 {
     public IReadOnlyList<RealTimeEntry> RealTime { get; init; } = Array.Empty<RealTimeEntry>();
+
+    /// <summary>Boons players have right now (seconds left, or stacks for Might/Stability).</summary>
+    public IReadOnlyList<BoonStat> LiveBoons { get; init; } = Array.Empty<BoonStat>();
 }

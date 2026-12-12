@@ -14,7 +14,9 @@ public enum NormalizedEventKind
     Boon,
     Context,
     ParseError,
-    Reset
+    Reset,
+    // A boon was stripped, cleansed or ran out (Amount = arcDPS is_buffremove kind).
+    BoonRemove
 }
 
 public sealed record NormalizedActor(

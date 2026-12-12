@@ -71,10 +71,11 @@ public sealed class StatisticsWindow : Window
             ("HPS", "Hps"), ("Revives", "Revives")));
         _tabs.Items.Add(MakeTab(StatisticsTab.Boons, "BOONS", Boons,
             ("Player", "Player"), ("Profession", "Profession"),
-            ("Quick %", "Quickness"), ("Alac %", "Alacrity"), ("Might", "Might"),
-            ("Prot %", "Protection"), ("Fury %", "Fury"), ("Regen %", "Regeneration"),
-            ("Resol %", "Resolution"), ("Vigor %", "Vigor"), ("Stab", "Stability"),
-            ("Aegis %", "Aegis"), ("Swift %", "Swiftness"), ("Resist %", "Resistance")));
+            // Live: seconds left; Might and Stab = stacks. Blank = not active.
+            ("Quick", "Quickness"), ("Alac", "Alacrity"), ("Might", "Might"),
+            ("Prot", "Protection"), ("Fury", "Fury"), ("Regen", "Regeneration"),
+            ("Resol", "Resolution"), ("Vigor", "Vigor"), ("Stab", "Stability"),
+            ("Aegis", "Aegis"), ("Swift", "Swiftness"), ("Resist", "Resistance")));
         _tabs.Items.Add(MakeTab(StatisticsTab.Npcs, "NPCS", Npcs,
             ("NPC", "Npc"), ("Target/Owner", "Target"), ("Type", "Type"),
             ("Damage taken", "DamageTaken")));
@@ -118,10 +119,11 @@ public sealed class StatisticsWindow : Window
             if (_provider.ShouldReset(DateTimeOffset.UtcNow, _encounterTimeout))
                 ResetEncounter();
         };
-        _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        // Once a second, so meters feel live and boon timers count down even with no new events.
+        _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _refreshTimer.Tick += (_, _) =>
         {
-            if (!_dirty) return;
+            if (!_dirty && Boons.Count == 0) return;
             _dirty = false;
             Render(_provider.CreateSnapshot());
         };

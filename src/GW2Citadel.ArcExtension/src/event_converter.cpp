@@ -85,7 +85,16 @@ std::optional<ConvertedEvent> ConvertCombat(
     const char* skill_name,
     std::uint64_t callback_id,
     std::uint64_t callback_revision) noexcept {
-    if (event.is_activation != 0 || event.is_buffremove != 0) return std::nullopt;
+    if (event.is_activation != 0) return std::nullopt;
+    if (event.is_buffremove != 0) {
+        // Manual (3) removals are arcDPS bookkeeping; only all-stacks and single-stack count.
+        if (event.buff == 0 || event.is_buffremove > 2 || event.dst_agent == 0) return std::nullopt;
+        ConvertedEvent removed = MakeBase(event, source, target, skill_name, callback_id, callback_revision);
+        removed.kind = ConvertedEventKind::BoonRemove;
+        removed.amount = event.is_buffremove;
+        removed.duration_milliseconds = event.value > 0 ? event.value : 0;
+        return removed;
+    }
     // Live arcDPS reports a buff/boon application as a combat event with buff set,
     // buff_dmg 0 and the applied duration in value (not as a separate state change).
     if (event.buff != 0 && event.buff_dmg == 0 && event.value > 0)

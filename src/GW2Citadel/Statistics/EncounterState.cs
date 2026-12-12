@@ -22,6 +22,7 @@ public sealed class EncounterState
     private readonly Dictionary<(ulong Agent, string Boon), long> _boons = new();
     private readonly Dictionary<ulong, long> _npcDamage = new();
     private readonly RealTimeFeed _realTime = new();
+    private readonly LiveBoonTracker _liveBoons = new();
     private long? _firstProviderTime;
     private long? _lastProviderTime;
 
@@ -53,7 +54,15 @@ public sealed class EncounterState
                 break;
             case NormalizedEventKind.Boon when record.DurationMilliseconds > 0 && record.Target is not null:
                 AddBoon(record);
+                ActorIdentity boonTarget = Identity(record.Target.Id);
+                _liveBoons.Apply(record.Target.Id, boonTarget.DisplayName,
+                    ProfessionFor(record.Target.Id, boonTarget), record.SkillId, record.SkillName,
+                    TimeSpan.FromMilliseconds(record.DurationMilliseconds), record.ReceivedAt);
                 Touch(record);
+                break;
+            case NormalizedEventKind.BoonRemove when record.Target is not null:
+                _liveBoons.Remove(record.Target.Id, record.SkillId, record.SkillName, record.Amount,
+                    TimeSpan.FromMilliseconds(Math.Max(0, record.DurationMilliseconds)), record.ReceivedAt);
                 break;
         }
     }
@@ -79,7 +88,7 @@ public sealed class EncounterState
 
     public void ClearRealTime() => _realTime.Clear();
 
-    public EncounterSnapshot CreateSnapshot()
+    public EncounterSnapshot CreateSnapshot(DateTimeOffset? now = null)
     {
         double seconds = Math.Max(1, Duration.TotalSeconds);
         var combat = _damage
@@ -143,7 +152,8 @@ public sealed class EncounterState
             LastActivityAt,
             Duration)
         {
-            RealTime = _realTime.Snapshot()
+            RealTime = _realTime.Snapshot(),
+            LiveBoons = _liveBoons.Snapshot(now ?? DateTimeOffset.UtcNow)
         };
     }
 
@@ -180,9 +190,8 @@ public sealed class EncounterState
 
     private void AddBoon(NormalizedCombatEvent record)
     {
-        if (!BoonNames.Contains(record.SkillName, StringComparer.OrdinalIgnoreCase))
+        if (LiveBoonTracker.Canonical(record.SkillId, record.SkillName) is not { } canonical)
             return;
-        string canonical = BoonNames.First(x => x.Equals(record.SkillName, StringComparison.OrdinalIgnoreCase));
         var key = (record.Target!.Id, canonical);
         _boons[key] = _boons.GetValueOrDefault(key) + record.DurationMilliseconds;
     }

@@ -65,6 +65,15 @@ bool PreservesBoonRecipientAndDuration() {
         converted->amount == 0;
 }
 
+bool RemovalIsABoonRemoveNotDamage(const cbtevent& removal, const ag& source, const ag& target) {
+    const auto removed = Convert(removal, &source, &target, "Quickness");
+    cbtevent manual = removal;
+    manual.is_buffremove = 3;
+    return removed.has_value() && removed->kind == ConvertedEventKind::BoonRemove &&
+        removed->amount == 1 && removed->duration_milliseconds == 5'000 &&
+        !Convert(manual, &source, &target, "Quickness").has_value();
+}
+
 bool LiveBoonApplicationIsABoonNotDamage() {
     const ag source = Actor(1001, "Firebrand", 1, 62, 1, true);
     const ag target = Actor(2002, "Squadmate", 2, 0, 1);
@@ -82,7 +91,7 @@ bool LiveBoonApplicationIsABoonNotDamage() {
     return boon.has_value() && boon->kind == ConvertedEventKind::Boon &&
         boon->duration_milliseconds == 4'000 &&
         boon->source.event_agent == 1001 && boon->target.event_agent == 2002 &&
-        !Convert(removal, &source, &target, "Quickness").has_value() &&
+        RemovalIsABoonRemoveNotDamage(removal, source, target) &&
         !Convert(wasted, &source, &target, "Quickness").has_value();
 }
 

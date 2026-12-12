@@ -22,6 +22,9 @@ enum class ConvertedEventKind : std::uint8_t {
     Context,
     // Outgoing healing by the local player, from arcDPS's local combat callback.
     Healing,
+    // A boon/buff left an agent: amount = arcDPS is_buffremove kind (1 all, 2 single),
+    // duration = time removed.
+    BoonRemove,
 };
 
 enum class ContextKind : std::uint8_t {

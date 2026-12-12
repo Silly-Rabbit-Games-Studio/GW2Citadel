@@ -66,7 +66,8 @@ public sealed class RealTimeFeed
         {
             NormalizedEventKind.Damage => $"{record.Amount.ToString("N0", CultureInfo.InvariantCulture)} damage",
             NormalizedEventKind.Healing => $"{record.Amount.ToString("N0", CultureInfo.InvariantCulture)} healing",
-            NormalizedEventKind.Boon => $"{record.SkillName}: {record.DurationMilliseconds.ToString("N0", CultureInfo.InvariantCulture)} ms",
+            NormalizedEventKind.Boon => $"{LiveBoonTracker.Canonical(record.SkillId, record.SkillName) ?? record.SkillName}: {record.DurationMilliseconds.ToString("N0", CultureInfo.InvariantCulture)} ms",
+            NormalizedEventKind.BoonRemove => $"{LiveBoonTracker.Canonical(record.SkillId, record.SkillName) ?? record.SkillName} removed",
             NormalizedEventKind.Agent => $"Observed {actor}",
             NormalizedEventKind.GroupJoin => $"{actor} joined",
             NormalizedEventKind.GroupUpdate => $"{actor} updated",
