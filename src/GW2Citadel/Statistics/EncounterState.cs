@@ -28,6 +28,8 @@ public sealed class EncounterState
     private readonly Dictionary<ulong, (long Amount, string Target)> _damage = new();
     private readonly Dictionary<(ulong Healer, ulong Target), (long Amount, string Skill)> _healing = new();
     private readonly Dictionary<(ulong Agent, string Boon), long> _boons = new();
+    // When each boon (on anyone) is due to run out, so the BOONS tab can show only boons that are up now.
+    private readonly Dictionary<string, DateTimeOffset> _boonExpiry = new(StringComparer.Ordinal);
     private readonly Dictionary<ulong, long> _npcDamage = new();
     private readonly RealTimeFeed _realTime = new();
     private long? _firstProviderTime;
@@ -77,6 +79,7 @@ public sealed class EncounterState
         _damage.Clear();
         _healing.Clear();
         _boons.Clear();
+        _boonExpiry.Clear();
         _npcDamage.Clear();
         _realTime.Clear();
         _firstProviderTime = null;
@@ -152,7 +155,8 @@ public sealed class EncounterState
             LastActivityAt,
             Duration)
         {
-            RealTime = _realTime.Snapshot()
+            RealTime = _realTime.Snapshot(),
+            ActiveBoons = ActiveBoonsAt(DateTimeOffset.UtcNow)
         };
     }
 
@@ -196,7 +200,13 @@ public sealed class EncounterState
             return;
         var key = (record.Target!.Id, canonical);
         _boons[key] = _boons.GetValueOrDefault(key) + record.DurationMilliseconds;
+        DateTimeOffset expires = record.ReceivedAt.AddMilliseconds(record.DurationMilliseconds);
+        if (!_boonExpiry.TryGetValue(canonical, out DateTimeOffset current) || expires > current)
+            _boonExpiry[canonical] = expires;
     }
+
+    public IReadOnlySet<string> ActiveBoonsAt(DateTimeOffset now) =>
+        _boonExpiry.Where(pair => pair.Value > now).Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
 
     private void Touch(NormalizedCombatEvent record)
     {

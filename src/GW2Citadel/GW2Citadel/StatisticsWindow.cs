@@ -118,10 +118,11 @@ public sealed class StatisticsWindow : Window
             if (_provider.ShouldReset(DateTimeOffset.UtcNow, _encounterTimeout))
                 ResetEncounter();
         };
-        _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _refreshTimer.Tick += (_, _) =>
         {
-            if (!_dirty) return;
+            // Re-render while boons are up so their columns disappear when they run out.
+            if (!_dirty && _activeBoons.Count == 0) return;
             _dirty = false;
             Render(_provider.CreateSnapshot());
         };
@@ -152,6 +153,22 @@ public sealed class StatisticsWindow : Window
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         Width = Math.Min(SystemParameters.WorkArea.Width, ColumnVisibilityPolicy.PreferredWidth(ColumnDetail));
+        ApplyLiveBoonColumns();
+    }
+
+    private IReadOnlySet<string> _activeBoons = new HashSet<string>();
+
+    // BOONS tab: a boon column shows up when someone has that boon and goes away when it runs out.
+    private void ApplyLiveBoonColumns()
+    {
+        if (!_grids.TryGetValue(StatisticsTab.Boons, out DataGrid? grid)) return;
+        foreach (DataGridColumn column in grid.Columns)
+        {
+            string property = column.SortMemberPath;
+            bool show = BoonColumnPolicy.IsVisible(property, _activeBoons) &&
+                ColumnVisibilityPolicy.IsVisible(StatisticsTab.Boons, property, ColumnDetail);
+            column.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     public void SetDetailedColumns(bool show) =>
@@ -180,6 +197,8 @@ public sealed class StatisticsWindow : Window
         Replace(Combat, _combatModule.Render(snapshot));
         Replace(Healing, _healingModule.Render(snapshot));
         Replace(Boons, _boonModule.Render(snapshot));
+        _activeBoons = snapshot.Encounter.ActiveBoons;
+        ApplyLiveBoonColumns();
         Replace(Npcs, StatisticsProjection.Npcs(snapshot.Encounter));
         Replace(Siege, StatisticsProjection.Siege(snapshot.Encounter));
         Replace(RealTime, snapshot.RealTime.Select(x => new RealTimeRow(

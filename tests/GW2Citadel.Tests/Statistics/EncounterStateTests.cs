@@ -150,6 +150,22 @@ public sealed class EncounterStateTests
         Assert.Equal(10, row.Might);
     }
 
+    [Fact]
+    public void BoonsAppearWhileUpAndDisappearWhenTheyRunOut()
+    {
+        var state = new EncounterState();
+        var me = Actor(10, "Semimira", profession: 4, team: 1, self: true);
+        state.Apply(BoonById(1187, 0, me, me, 5_000));    // Quickness for 5 s
+        state.Apply(BoonById(740, 0, me, me, 12_000));    // Might for 12 s
+
+        Assert.Equal(new[] { "Might", "Quickness" }, state.ActiveBoonsAt(ReceivedAt.AddSeconds(1)).OrderBy(x => x));
+        Assert.Equal(new[] { "Might" }, state.ActiveBoonsAt(ReceivedAt.AddSeconds(6)));
+        Assert.Empty(state.ActiveBoonsAt(ReceivedAt.AddSeconds(13)));
+        Assert.True(BoonColumnPolicy.IsVisible("Player", new HashSet<string>()));
+        Assert.False(BoonColumnPolicy.IsVisible("Quickness", new HashSet<string>()));
+        Assert.True(BoonColumnPolicy.IsVisible("Quickness", new HashSet<string> { "Quickness" }));
+    }
+
     private static NormalizedCombatEvent BoonById(uint skillId, long time, NormalizedActor source, NormalizedActor target, long duration) =>
         new(NormalizedEventKind.Boon, "test", ReceivedAt, time, source, target, skillId, DurationMilliseconds: duration);
 

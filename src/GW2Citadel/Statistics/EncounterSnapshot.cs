@@ -29,4 +29,5 @@ public sealed record EncounterSnapshot(
     TimeSpan Duration)
 {
     public IReadOnlyList<RealTimeEntry> RealTime { get; init; } = Array.Empty<RealTimeEntry>();
+    public IReadOnlySet<string> ActiveBoons { get; init; } = new HashSet<string>();
 }
