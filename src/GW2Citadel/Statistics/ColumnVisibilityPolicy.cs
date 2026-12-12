@@ -4,12 +4,15 @@ namespace GW2Citadel.Statistics;
 
 public static class ColumnVisibilityPolicy
 {
+    // GW2 has 12 boons; the BOONS tab always shows every one of them.
+    private static readonly HashSet<string> AllBoons = Set("Player", "Quickness", "Alacrity", "Might", "Protection", "Fury", "Regeneration", "Resolution", "Vigor", "Stability", "Aegis", "Swiftness", "Resistance");
+
     private static readonly IReadOnlyDictionary<StatisticsTab, HashSet<string>> Essential =
         new Dictionary<StatisticsTab, HashSet<string>>
         {
             [StatisticsTab.Combat] = Set("Player", "Profession", "Damage", "Dps"),
             [StatisticsTab.Healing] = Set("Player", "Healing", "Hps"),
-            [StatisticsTab.Boons] = Set("Player", "Quickness", "Alacrity", "Might"),
+            [StatisticsTab.Boons] = AllBoons,
             [StatisticsTab.Npcs] = Set("Npc", "Type", "DamageTaken"),
             [StatisticsTab.Siege] = Set("Npc", "Type", "DamageTaken"),
             [StatisticsTab.RealTime] = Set("Time", "Category", "Summary")
@@ -20,7 +23,7 @@ public static class ColumnVisibilityPolicy
         {
             [StatisticsTab.Combat] = Set("Player", "Profession", "Target", "Damage", "Dps"),
             [StatisticsTab.Healing] = Set("Player", "Target", "Profession", "Healing", "Hps"),
-            [StatisticsTab.Boons] = Set("Player", "Profession", "Quickness", "Alacrity", "Might", "Protection", "Fury", "Regeneration"),
+            [StatisticsTab.Boons] = AllBoons,
             [StatisticsTab.Npcs] = Set("Npc", "Target", "Type", "DamageTaken"),
             [StatisticsTab.Siege] = Set("Npc", "Target", "Type", "DamageTaken"),
             [StatisticsTab.RealTime] = Set("Time", "Source", "Category", "Actor", "Target", "Summary")
