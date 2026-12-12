@@ -35,6 +35,18 @@ void CombatCallback(
     (void)g_sink.AcceptAgent(source, target, callback_id, callback_revision);
 }
 
+void LocalCombatCallback(
+    cbtevent* event,
+    ag* source,
+    ag* target,
+    const char* skill_name,
+    std::uint64_t /*callback_id*/,
+    std::uint64_t callback_revision) noexcept {
+    auto callback = g_sink.EnterCallback();
+    if (!callback || event == nullptr) return;
+    (void)g_sink.AcceptLocalHealing(*event, source, target, skill_name, callback_revision);
+}
+
 arcdps_exports* InitializeExtension() noexcept {
     g_sink.Start();
 
@@ -48,7 +60,7 @@ arcdps_exports* InitializeExtension() noexcept {
         reinterpret_cast<void*>(&CombatCallback),
         nullptr,
         nullptr,
-        nullptr,
+        reinterpret_cast<void*>(&LocalCombatCallback),
         nullptr,
         nullptr,
     };
@@ -154,6 +166,21 @@ bool CitadelEventSink::AcceptCombat(
     auto converted = Convert(
         event, source, target, skill_name, callback_id, callback_revision);
     return AcceptOrdered(std::move(converted), callback_id);
+}
+
+bool CitadelEventSink::AcceptLocalHealing(
+    const cbtevent& event,
+    const ag* source,
+    const ag* target,
+    const char* skill_name,
+    std::uint64_t callback_revision) noexcept {
+    if (!running_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    // Local-callback ids are not part of the area callback's ordered sequence,
+    // so healing is queued directly (callback id 0) without reordering.
+    auto converted = ConvertLocalHealing(event, source, target, skill_name, callback_revision);
+    return AcceptOrdered(std::move(converted), 0);
 }
 
 bool CitadelEventSink::AcceptAgent(

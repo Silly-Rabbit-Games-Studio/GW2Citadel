@@ -265,6 +265,20 @@ public sealed class UpdateApplicationLifetime
             confirmation);
     }
 
+    /// <summary>
+    /// The app no longer runs the retired "Patcher 2" signed add-on feed: its manifests
+    /// were signed for the old repository owner and the feed was never published for
+    /// the studio, so it only ever paused combat and could disable the plugin on exit.
+    /// App updates are handled by <see cref="StudioUpdateService"/>.
+    /// </summary>
+    public static UpdateApplicationLifetime CreateBuiltInPlugin() =>
+        new(
+            NoOpUpdateCoordinator.Instance,
+            NoOpPendingInstallerLauncher.Instance,
+            NoUpdateStartupRecovery.Instance,
+            NoAppInstallMutex.Instance,
+            () => CompatibilityDecision.ForBuiltInPlugin());
+
     public static UpdateApplicationLifetime CreatePackageSmoke() =>
         new(
             NoOpUpdateCoordinator.Instance,

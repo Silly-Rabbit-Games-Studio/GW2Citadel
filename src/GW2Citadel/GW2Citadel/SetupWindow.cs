@@ -19,13 +19,11 @@ public sealed class SetupWindow : Window
 
 	private static readonly Addon[] LegacyCombatAddons =
 	{
-		new Addon("Official arcDPS", "d3d11.dll", "https://www.deltaconnected.com/arcdps/x64"),
-		new Addon("GW2Citadel Extension", "arcdps_gw2citadel.dll", "https://github.com/Silly-Rabbit-Games-Studio/GW2Citadel/releases")
+		new Addon("Official arcDPS", "d3d11.dll", CitadelPlugin.ArcDpsOfficialPage)
 	};
 
 	private static readonly Addon[] OptionalAddons =
 	{
-		new Addon("ArcDPS Healing Stats (legacy healing source)", "arcdps_healing_stats.dll", "https://github.com/Krappa322/arcdps_healing_stats/releases/latest", Optional: true),
 		new Addon("GW2-SCT scrolling combat text", "addons\\gw2-sct.dll", "https://github.com/jake-greygoose/GW2-SCT/releases", Optional: true)
 	};
 
@@ -49,6 +47,14 @@ public sealed class SetupWindow : Window
 	};
 
 	private readonly UpdateNotificationMonitor? _updateNotifications;
+
+	private readonly Button _pluginButton = new Button
+	{
+		Content = "INSTALL / UPDATE CITADEL PLUGIN",
+		Padding = new Thickness(11.0, 6.0, 11.0, 6.0),
+		Margin = new Thickness(0.0, 0.0, 0.0, 10.0),
+		IsEnabled = false
+	};
 
 	private readonly Button _arcDpsUpdateButton = new Button
 	{
@@ -81,6 +87,10 @@ public sealed class SetupWindow : Window
 		{
 			SimplifyInstallation();
 		};
+		_pluginButton.Click += delegate
+		{
+			InstallPlugin();
+		};
 		_arcDpsUpdateButton.Click += delegate
 		{
 			ConfirmOfficialArcDpsUpdate();
@@ -91,14 +101,14 @@ public sealed class SetupWindow : Window
 		};
 		stackPanel.Children.Add(new TextBlock
 		{
-			Text = "Optional add-ons",
+			Text = "Add-ons",
 			Foreground = new SolidColorBrush(Color.FromRgb(230, 185, 92)),
 			FontWeight = FontWeights.Bold,
 			FontSize = 18.0
 		});
 		stackPanel.Children.Add(new TextBlock
 		{
-			Text = "GW2Citadel runs on Windows x64 with the .NET 9 Desktop Runtime (x64). Use MORE > COMBAT METER to count your character's damage and self-healing from English combat chat. The meter works with arcDPS uninstalled. Legacy extension statistics require both official arcDPS and a compatible GW2Citadel extension.",
+			Text = "The Combat Meter (MORE > COMBAT METER) works with nothing installed. The damage, healing, boon, NPC and siege tabs come from the Citadel plugin, which is built into this app: no separate download. It runs inside official arcDPS, which you install from its own page. Then press Install below with Guild Wars 2 closed.",
 			Foreground = new SolidColorBrush(Color.FromRgb(190, 200, 212)),
 			TextWrapping = TextWrapping.Wrap,
 			Margin = new Thickness(0.0, 8.0, 0.0, 10.0)
@@ -110,12 +120,11 @@ public sealed class SetupWindow : Window
 		});
 		stackPanel.Children.Add(_gameFolder);
 		stackPanel.Children.Add(button);
-		stackPanel.Children.Add(_simplifyButton);
-		stackPanel.Children.Add(_arcDpsUpdateButton);
+		stackPanel.Children.Add(_pluginButton);
 		stackPanel.Children.Add(_status);
 		stackPanel.Children.Add(new TextBlock
 		{
-			Text = "OPTIONAL LEGACY EXTENSION DOWNLOADS",
+			Text = "OFFICIAL ARCDPS",
 			Foreground = new SolidColorBrush(Color.FromRgb(230, 185, 92)),
 			FontWeight = FontWeights.Bold,
 			Margin = new Thickness(0.0, 14.0, 0.0, 6.0)
@@ -196,32 +205,64 @@ public sealed class SetupWindow : Window
 	private void CheckFiles()
 	{
 		string folder = _gameFolder.Text.Trim().Trim('"');
-		if (!File.Exists(Path.Combine(folder, "Gw2-64.exe")))
+		byte[]? bundled = CitadelPlugin.ReadBundled();
+		CitadelPluginStatus status = CitadelPlugin.Check(folder, bundled ?? Array.Empty<byte>());
+		if (status.Plugin == CitadelPluginState.GameNotFound)
 		{
+			_pluginButton.IsEnabled = false;
 			_status.Text = "Guild Wars 2 was not found in that folder.";
 			return;
 		}
-		List<string> list = LegacyCombatAddons.Select((Addon addon) => (File.Exists(Path.Combine(folder, addon.FileName)) ? "Installed" : "Not installed") + " - " + addon.Name + " (optional legacy combat)").ToList();
-		list.AddRange(OptionalAddons.Select((Addon addon) => (File.Exists(Path.Combine(folder, addon.FileName)) ? "Installed" : "Missing") + " - " + addon.Name + " (optional)"));
+		var list = new List<string>
+		{
+			(status.ArcDpsFound ? "Found" : "Not found") + " - official arcDPS (d3d11.dll)",
+			status.Plugin switch
+			{
+				CitadelPluginState.UpToDate => "Up to date - Citadel plugin",
+				CitadelPluginState.DifferentVersion => "Update available - Citadel plugin (press Install to update)",
+				_ => "Not installed - Citadel plugin (press Install)"
+			}
+		};
+		list.AddRange(OptionalAddons.Select((Addon addon) => (File.Exists(Path.Combine(folder, addon.FileName)) ? "Installed" : "Not installed") + " - " + addon.Name + " (optional)"));
 		string[] legacy = AddonMigrationPlan.SupersededProviders
+			.Concat(new[] { "arcdps_healing_stats.dll" })
 			.Where(fileName => File.Exists(Path.Combine(folder, fileName)))
 			.ToArray();
-		list.Add("");
 		if (legacy.Length > 0)
 		{
-			list.Add("Migration preview:");
-			list.AddRange(legacy.Select(fileName => "Backup, then disable after validation - " + fileName));
-			list.Add("Install and validate - arcdps_gw2citadel.dll (x64, signed SHA-256, protocol 2)");
-			list.Add("Rollback - restore the complete prior layout if any step fails");
+			list.Add("");
+			list.Add("These add-ons are no longer needed for Citadel's tabs (the plugin covers them). You can remove them yourself if you don't use them for anything else:");
+			list.AddRange(legacy.Select(fileName => "  " + fileName));
 		}
-		else
+		if (!status.ArcDpsFound)
 		{
-			list.Add("No exact legacy GW2Citadel provider files were detected.");
+			list.Add("");
+			list.Add("Install official arcDPS from " + CitadelPlugin.ArcDpsOfficialPage + " for the plugin to load.");
 		}
 		list.Add("");
-		list.Add(GameDetector.IsRunning() ? "Guild Wars 2 is running. Migration will wait for the game and related processes to close." : "File check complete. Nothing was changed.");
-		_simplifyButton.IsEnabled = legacy.Length > 0;
+		list.Add(GameDetector.IsRunning() ? "Guild Wars 2 is running. Close it before installing the plugin." : "File check complete. Nothing was changed.");
+		_pluginButton.IsEnabled = bundled is not null && status.Plugin != CitadelPluginState.UpToDate;
 		_status.Text = string.Join(Environment.NewLine, list);
+	}
+
+	private void InstallPlugin()
+	{
+		string folder = _gameFolder.Text.Trim().Trim('"');
+		try
+		{
+			byte[] bundled = CitadelPlugin.ReadBundled()
+				?? throw new InvalidDataException("This copy of the app has no built-in plugin.");
+			string? backup = CitadelPlugin.Install(folder, bundled, GameDetector.IsRunning, DateTimeOffset.Now);
+			CheckFiles();
+			_status.Text = "Citadel plugin installed." +
+				(backup is null ? "" : " The previous copy was saved as " + Path.GetFileName(backup) + ".") +
+				" Start Guild Wars 2 and the damage, healing and boon tabs fill in as you fight." +
+				Environment.NewLine + Environment.NewLine + _status.Text;
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException)
+		{
+			_status.Text = "The plugin was not installed: " + ex.Message;
+		}
 	}
 
 	private void SimplifyInstallation()

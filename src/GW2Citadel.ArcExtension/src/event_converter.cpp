@@ -143,6 +143,33 @@ std::optional<ConvertedEvent> Convert(
     }
 }
 
+std::optional<ConvertedEvent> ConvertLocalHealing(
+    const cbtevent& event,
+    const ag* source,
+    const ag* target,
+    const char* skill_name,
+    std::uint64_t callback_revision) noexcept {
+    if (callback_revision != 1) return std::nullopt;
+    if (event.is_statechange != CBTS_COMBAT || event.is_activation != 0 || event.is_buffremove != 0) return std::nullopt;
+    if (event.is_shields != 0) return std::nullopt;
+    if (source == nullptr || source->self == 0) return std::nullopt;
+
+    std::int64_t healed = 0;
+    if (event.buff == 0) {
+        // Strike results 0-2 are normal, critical and glancing hits.
+        if (event.result > 2 || event.value <= 0) return std::nullopt;
+        healed = event.value;
+    } else {
+        if (event.buff_dmg <= 0) return std::nullopt;
+        healed = event.buff_dmg;
+    }
+
+    ConvertedEvent result = MakeBase(event, source, target, skill_name, 0, callback_revision);
+    result.kind = ConvertedEventKind::Healing;
+    result.amount = healed;
+    return result;
+}
+
 std::optional<ConvertedEvent> ConvertAgent(
     const ag* source,
     const ag* target,

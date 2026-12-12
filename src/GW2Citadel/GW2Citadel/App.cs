@@ -23,7 +23,7 @@ public partial class App : Application
 			string.Equals(argument, "--package-smoke-test", StringComparison.Ordinal));
 		_updates = packageSmoke
 			? UpdateApplicationLifetime.CreatePackageSmoke()
-			: UpdateApplicationLifetime.CreateDefault();
+			: UpdateApplicationLifetime.CreateBuiltInPlugin();
 		if (!_updates.Start())
 		{
 			_updates = null;

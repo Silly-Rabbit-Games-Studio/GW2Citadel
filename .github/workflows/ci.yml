@@ -17,6 +17,14 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '9.0.x'
+      - name: Plugin native tests (CMake)
+        shell: pwsh
+        run: |
+          cmake -S src/GW2Citadel.ArcExtension -B $env:RUNNER_TEMP/plugin -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build $env:RUNNER_TEMP/plugin --config Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ctest --test-dir $env:RUNNER_TEMP/plugin -C Release --output-on-failure
       - name: Build
         run: dotnet build GW2Citadel.sln -c Release -nologo
       - name: Test

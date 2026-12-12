@@ -20,6 +20,8 @@ enum class ConvertedEventKind : std::uint8_t {
     Damage,
     Boon,
     Context,
+    // Outgoing healing by the local player, from arcDPS's local combat callback.
+    Healing,
 };
 
 enum class ContextKind : std::uint8_t {
@@ -74,6 +76,17 @@ std::optional<ConvertedEvent> Convert(
     const ag* target,
     const char* skill_name,
     std::uint64_t callback_id = 0,
+    std::uint64_t callback_revision = 1) noexcept;
+
+// Converts an event from arcDPS's *local* combat callback (combat_local).
+// In that stream a positive value (direct) or buff_dmg (over time) on a strike
+// or buff event is healing done; damage is negative. Only healing that the local
+// player (source->self) caused is returned; barrier and damage are ignored.
+std::optional<ConvertedEvent> ConvertLocalHealing(
+    const cbtevent& event,
+    const ag* source,
+    const ag* target,
+    const char* skill_name,
     std::uint64_t callback_revision = 1) noexcept;
 
 std::optional<ConvertedEvent> ConvertAgent(

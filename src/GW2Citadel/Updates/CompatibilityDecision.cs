@@ -75,6 +75,28 @@ public sealed record CompatibilityDecision(
             Safe("Previously saved reports remain readable while live combat is paused.", "current report schema"));
     }
 
+    /// <summary>
+    /// The Citadel plugin ships inside the app download and only uses the documented
+    /// arcDPS extension API, so live combat no longer waits for the retired signed
+    /// compatibility feed. The protocol handshake still rejects a mismatched plugin.
+    /// </summary>
+    public static CompatibilityDecision ForBuiltInPlugin(DateTimeOffset? checkedAt = null)
+    {
+        DateTimeOffset at = checkedAt ?? DateTimeOffset.UtcNow;
+        ComponentDecision Ready(string reason, string requiredVersion) =>
+            new(ComponentState.Compatible, reason, "built in", requiredVersion, at, CanRun: true);
+
+        return new CompatibilityDecision(
+            Ready("arcDPS keeps itself compatible with the current GW2 build.", "any build arcDPS supports"),
+            Ready("Official arcDPS is used through its documented extension API.", "official arcDPS"),
+            Ready("The Citadel plugin ships with this app version.", "plugin from this app's download"),
+            Ready("The plugin handshake checks the combat protocol version.", "protocol 2"),
+            Ready("MumbleLink is read-only.", "supported MumbleLink parser"),
+            Ready("ArenaNet API and local cache features are available.", "current installed schema"),
+            Ready("Recognition data is bundled with the app.", "bundled recognition data"),
+            Ready("Saved reports use the current schema.", "current report schema"));
+    }
+
     private static bool IsRunnable(ComponentDecision component) =>
         component.State == ComponentState.Compatible && component.CanRun;
 }
