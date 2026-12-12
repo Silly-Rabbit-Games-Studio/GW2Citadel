@@ -60,25 +60,6 @@ ConvertedEvent MakeBase(
     return result;
 }
 
-std::optional<ConvertedEvent> ConvertCombat(
-    const cbtevent& event,
-    const ag* source,
-    const ag* target,
-    const char* skill_name,
-    std::uint64_t callback_id,
-    std::uint64_t callback_revision) noexcept {
-    if (event.is_activation != 0) return std::nullopt;
-
-    const std::int64_t raw_amount = event.buff != 0 ? event.buff_dmg : event.value;
-    if (raw_amount <= 0) return std::nullopt;
-
-    ConvertedEvent result = MakeBase(event, source, target, skill_name, callback_id, callback_revision);
-    result.barrier_damage = event.overstack_value;
-    result.kind = ConvertedEventKind::Damage;
-    result.amount = raw_amount;
-    return result;
-}
-
 std::optional<ConvertedEvent> ConvertBoon(
     const cbtevent& event,
     const ag* source,
@@ -89,7 +70,34 @@ std::optional<ConvertedEvent> ConvertBoon(
     if (event.value <= 0 || event.dst_agent == 0) return std::nullopt;
     ConvertedEvent result = MakeBase(event, source, target, skill_name, callback_id, callback_revision);
     result.kind = ConvertedEventKind::Boon;
-    result.duration_milliseconds = event.value;
+    // Only count time the boon actually added; overstack beyond the cap is wasted.
+    const std::int64_t applied = static_cast<std::int64_t>(event.value) -
+        static_cast<std::int64_t>(event.overstack_value);
+    if (applied <= 0) return std::nullopt;
+    result.duration_milliseconds = applied;
+    return result;
+}
+
+std::optional<ConvertedEvent> ConvertCombat(
+    const cbtevent& event,
+    const ag* source,
+    const ag* target,
+    const char* skill_name,
+    std::uint64_t callback_id,
+    std::uint64_t callback_revision) noexcept {
+    if (event.is_activation != 0 || event.is_buffremove != 0) return std::nullopt;
+    // Live arcDPS reports a buff/boon application as a combat event with buff set,
+    // buff_dmg 0 and the applied duration in value (not as a separate state change).
+    if (event.buff != 0 && event.buff_dmg == 0 && event.value > 0)
+        return ConvertBoon(event, source, target, skill_name, callback_id, callback_revision);
+
+    const std::int64_t raw_amount = event.buff != 0 ? event.buff_dmg : event.value;
+    if (raw_amount <= 0) return std::nullopt;
+
+    ConvertedEvent result = MakeBase(event, source, target, skill_name, callback_id, callback_revision);
+    result.barrier_damage = event.overstack_value;
+    result.kind = ConvertedEventKind::Damage;
+    result.amount = raw_amount;
     return result;
 }
 

@@ -65,6 +65,27 @@ bool PreservesBoonRecipientAndDuration() {
         converted->amount == 0;
 }
 
+bool LiveBoonApplicationIsABoonNotDamage() {
+    const ag source = Actor(1001, "Firebrand", 1, 62, 1, true);
+    const ag target = Actor(2002, "Squadmate", 2, 0, 1);
+    cbtevent apply = Combat(1001, 2002, 1187, 5'000);
+    apply.buff = 1;
+    apply.overstack_value = 1'000;
+    cbtevent removal = Combat(1001, 2002, 1187, 5'000);
+    removal.buff = 1;
+    removal.buff_dmg = 5'000;
+    removal.is_buffremove = 1;
+    cbtevent wasted = apply;
+    wasted.overstack_value = 5'000;
+
+    const auto boon = Convert(apply, &source, &target, "Quickness");
+    return boon.has_value() && boon->kind == ConvertedEventKind::Boon &&
+        boon->duration_milliseconds == 4'000 &&
+        boon->source.event_agent == 1001 && boon->target.event_agent == 2002 &&
+        !Convert(removal, &source, &target, "Quickness").has_value() &&
+        !Convert(wasted, &source, &target, "Quickness").has_value();
+}
+
 bool SkillIdAloneNeverCreatesHealing() {
     cbtevent event = Combat(1001, 2002, 895, 3456);
     const auto converted = Convert(event, nullptr, nullptr, "Healing Wave");
@@ -268,6 +289,8 @@ int main() {
         return Fail("Negative callback amounts must remain unsupported rather than inferred as healing.");
     if (!PreservesBoonRecipientAndDuration())
         return Fail("Boon conversion must preserve its recipient and applied duration.");
+    if (!LiveBoonApplicationIsABoonNotDamage())
+        return Fail("Live buff applications must become Boon events (minus overstack), and removals must be ignored.");
     if (!SkillIdAloneNeverCreatesHealing())
         return Fail("A skill id or name alone must never classify an event as healing.");
     if (!MapsOnlySupportedStateChanges())
