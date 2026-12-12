@@ -28,6 +28,12 @@ public sealed class UpdateStatusWindow : Window
     private bool _toastShowsResult;
     private Window? _map;
     private static readonly TimeSpan CompatibilityPendingAutoHide = TimeSpan.FromSeconds(18);
+    private static readonly TimeSpan CombatReadyAutoHide = TimeSpan.FromSeconds(6);
+    private DateTimeOffset? _combatReadySince;
+
+    public static bool IsCombatReady(UpdateNotification notice) =>
+        notice.Kind == UpdateNotificationKind.Verified &&
+        string.Equals(notice.Title, UpdateNotification.CombatReadyTitle, StringComparison.Ordinal);
 
     public UpdateStatusWindow(UpdateNotificationMonitor monitor)
     {
@@ -188,6 +194,15 @@ public sealed class UpdateStatusWindow : Window
 
     private bool ShouldSuppressCompatibilityPending(UpdateNotification current)
     {
+        // "All good" needs no action: show it briefly, then get out of the way.
+        if (IsCombatReady(current) && _monitor.CurrentPlanAction is null && !_monitor.HasUnacknowledgedResult)
+        {
+            _compatibilityPendingSince = null;
+            _combatReadySince ??= DateTimeOffset.UtcNow;
+            return DateTimeOffset.UtcNow - _combatReadySince >= CombatReadyAutoHide;
+        }
+        _combatReadySince = null;
+
         if (current.Kind != UpdateNotificationKind.CompatibilityPending)
         {
             _compatibilityPendingSince = null;

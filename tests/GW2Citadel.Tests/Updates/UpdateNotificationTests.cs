@@ -26,6 +26,17 @@ public sealed class UpdateNotificationTests : IDisposable
     }
 
     [Fact]
+    public void OnlyTheAllGoodCompatibilityNoticeCountsAsCombatReady()
+    {
+        Assert.True(GW2Citadel.UpdateStatusWindow.IsCombatReady(
+            UpdateNotification.ForCompatibility(CompatibleDecision())));
+        Assert.False(GW2Citadel.UpdateStatusWindow.IsCombatReady(
+            UpdateNotification.ForCompatibility(CompatibilityDecision.ForUnknownBuild(170001))));
+        Assert.False(GW2Citadel.UpdateStatusWindow.IsCombatReady(
+            UpdateNotification.ForOfficialArcDps("20260811")));
+    }
+
+    [Fact]
     public void UnknownBuildKeepsSafeFeaturesAvailableInTheStatusMessage()
     {
         UpdateNotification notice = UpdateNotification.ForCompatibility(
