@@ -27,6 +27,8 @@ public sealed record CitadelSettings
     public ColumnDetailLevel ColumnDetail { get; init; }
     public CombatChatRegion? PersonalChatRegion { get; init; }
     public int WvwFollowTeamId { get; init; }
+    /// <summary>Game folder where the player installed the Citadel plugin; kept up to date automatically.</summary>
+    public string? PluginGameFolder { get; init; }
     public VisibleMarkerSettings VisibleMarkers
     {
         get => _visibleMarkers ?? new VisibleMarkerSettings();

@@ -45,6 +45,22 @@ public partial class App : Application
 		if (!packageSmoke && Array.IndexOf(e.Args, "--complete-app-update") >= 0)
 			RefreshStartMenuShortcut();
 		_combatSession.TryStart();
+		if (!packageSmoke)
+			KeepPluginUpdated();
+	}
+
+	/// <summary>App updates carry the newest plugin; swap it in once the game is closed.</summary>
+	private static void KeepPluginUpdated()
+	{
+		try
+		{
+			string? folder = SettingsStore.LoadOrCreate().PluginGameFolder;
+			CitadelPlugin.TryAutoUpdate(folder, CitadelPlugin.ReadBundled(), GameDetector.IsRunning, DateTimeOffset.Now);
+		}
+		catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or System.Text.Json.JsonException)
+		{
+			// Best effort: the setup window shows the plugin state and offers a manual update.
+		}
 	}
 
 	internal void RestartIntoStudioUpdate(string verifiedExecutable)
@@ -90,6 +106,8 @@ public partial class App : Application
 		try
 		{
 			StudioUpdates?.Dispose();
+			if (_restartExecutable == null)
+				KeepPluginUpdated();
 			_combatSession?.DisposeAsync().AsTask().GetAwaiter().GetResult();
 			_updates?.StopAndLaunchInstallerAsync().GetAwaiter().GetResult();
 			if (_restartExecutable != null)

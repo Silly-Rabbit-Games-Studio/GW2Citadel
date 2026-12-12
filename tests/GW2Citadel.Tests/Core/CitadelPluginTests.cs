@@ -72,4 +72,21 @@ public sealed class CitadelPluginTests : IDisposable
             CitadelPlugin.Install(_game, new byte[] { 1 }, () => true, Now));
         Assert.False(File.Exists(Path.Combine(_game, CitadelPlugin.FileName)));
     }
+
+    [Fact]
+    public void AutoUpdateOnlyReplacesAnInstalledOutdatedPluginWhileTheGameIsClosed()
+    {
+        string target = Path.Combine(_game, CitadelPlugin.FileName);
+        Assert.False(CitadelPlugin.TryAutoUpdate(_game, new byte[] { 5 }, () => false, Now));
+        Assert.False(File.Exists(target));
+
+        File.WriteAllBytes(target, new byte[] { 4 });
+        Assert.False(CitadelPlugin.TryAutoUpdate(_game, new byte[] { 5 }, () => true, Now));
+        Assert.Equal(new byte[] { 4 }, File.ReadAllBytes(target));
+
+        Assert.True(CitadelPlugin.TryAutoUpdate(_game, new byte[] { 5 }, () => false, Now));
+        Assert.Equal(new byte[] { 5 }, File.ReadAllBytes(target));
+        Assert.False(CitadelPlugin.TryAutoUpdate(_game, new byte[] { 5 }, () => false, Now));
+        Assert.False(CitadelPlugin.TryAutoUpdate(null, new byte[] { 5 }, () => false, Now));
+    }
 }

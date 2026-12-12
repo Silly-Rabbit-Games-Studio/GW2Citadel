@@ -90,4 +90,18 @@ public static class CitadelPlugin
         }
         return backup;
     }
+
+    /// <summary>
+    /// Keeps an already-installed plugin in step with the one built into this app version.
+    /// Does nothing when the player never installed it, when it is current, or while the
+    /// game is running (it will try again next time). Returns true when it replaced the plugin.
+    /// </summary>
+    public static bool TryAutoUpdate(string? folder, byte[]? bundled, Func<bool> isGameRunning, DateTimeOffset now)
+    {
+        if (folder is null || bundled is null || bundled.Length == 0) return false;
+        if (Check(folder, bundled).Plugin != CitadelPluginState.DifferentVersion) return false;
+        if (isGameRunning()) return false;
+        Install(folder, bundled, isGameRunning, now);
+        return true;
+    }
 }

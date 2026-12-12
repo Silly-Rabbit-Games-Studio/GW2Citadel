@@ -253,10 +253,11 @@ public sealed class SetupWindow : Window
 			byte[] bundled = CitadelPlugin.ReadBundled()
 				?? throw new InvalidDataException("This copy of the app has no built-in plugin.");
 			string? backup = CitadelPlugin.Install(folder, bundled, GameDetector.IsRunning, DateTimeOffset.Now);
+			SettingsStore.Save(SettingsStore.LoadOrCreate() with { PluginGameFolder = folder });
 			CheckFiles();
 			_status.Text = "Citadel plugin installed." +
 				(backup is null ? "" : " The previous copy was saved as " + Path.GetFileName(backup) + ".") +
-				" Start Guild Wars 2 and the damage, healing and boon tabs fill in as you fight." +
+				" From now on Citadel keeps it updated by itself whenever the game is closed." +
 				Environment.NewLine + Environment.NewLine + _status.Text;
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException)
