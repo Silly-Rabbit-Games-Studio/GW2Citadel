@@ -523,6 +523,7 @@ public sealed class PowerShellUpdateCheckRunner : IUpdateCheckRunner
             WindowStyle = ProcessWindowStyle.Hidden,
             WorkingDirectory = Path.GetDirectoryName(script) ?? AppContext.BaseDirectory
         };
+        UseWindowsPowerShellModules(start);
         start.ArgumentList.Add("-NoProfile");
         start.ArgumentList.Add("-NonInteractive");
         start.ArgumentList.Add("-ExecutionPolicy");
@@ -532,6 +533,18 @@ public sealed class PowerShellUpdateCheckRunner : IUpdateCheckRunner
         foreach (string argument in arguments)
             start.ArgumentList.Add(argument);
         return Process.Start(start) ?? throw new InvalidOperationException("Unable to start the update helper.");
+    }
+
+    /// <summary>
+    /// When Citadel is started from PowerShell 7 (pwsh), the inherited PSModulePath points
+    /// Windows PowerShell 5.1 at PowerShell 7's core modules, so built-in cmdlets such as
+    /// Get-FileHash fail to load and the update helper dies. Dropping the variable makes
+    /// Windows PowerShell rebuild its own default module path.
+    /// </summary>
+    internal static void UseWindowsPowerShellModules(ProcessStartInfo start)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        start.Environment.Remove("PSModulePath");
     }
 }
 

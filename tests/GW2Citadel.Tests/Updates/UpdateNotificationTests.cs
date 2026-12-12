@@ -218,6 +218,17 @@ public sealed class UpdateNotificationTests : IDisposable
     }
 
     [Fact]
+    public void HelperDoesNotInheritPowerShell7ModulePath()
+    {
+        var start = new System.Diagnostics.ProcessStartInfo("powershell.exe");
+        start.Environment["PSModulePath"] = @"C:\Program Files\PowerShell\7\Modules";
+
+        PowerShellUpdateCheckRunner.UseWindowsPowerShellModules(start);
+
+        Assert.False(start.Environment.ContainsKey("PSModulePath"));
+    }
+
+    [Fact]
     public void NotificationIdentityIncludesAllVisibleAndActionFields()
     {
         UpdateNotification first = UpdateNotification.ForActionRequired("First action");

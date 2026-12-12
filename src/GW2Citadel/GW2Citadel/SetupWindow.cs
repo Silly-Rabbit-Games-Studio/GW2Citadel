@@ -266,6 +266,7 @@ public sealed class SetupWindow : Window
 				WindowStyle = ProcessWindowStyle.Hidden,
 				WorkingDirectory = AppContext.BaseDirectory
 			};
+			GW2Citadel.Updates.PowerShellUpdateCheckRunner.UseWindowsPowerShellModules(start);
 			foreach (string argument in new[]
 			{
 				"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
