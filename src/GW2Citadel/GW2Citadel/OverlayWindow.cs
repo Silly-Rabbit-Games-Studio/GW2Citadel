@@ -78,6 +78,7 @@ public partial class OverlayWindow : Window
 		RefreshVersionLabel();
 		_settings = SettingsStore.LoadOrCreate();
 		_map = new MapOverlayWindow(24.0, 100.0, _settings.VisibleMarkers, _settings.WvwFollowTeamId);
+		_map.AttachLiveFollow(_mumble.PeekPosition);
 		_updateStatus = new UpdateStatusWindow(_updateNotifications);
 		_updateStatus.AttachBelow(_map);
 		_updateStatus.Show();

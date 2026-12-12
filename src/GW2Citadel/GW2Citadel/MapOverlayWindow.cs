@@ -69,6 +69,9 @@ public sealed class MapOverlayWindow : Window
     private MapControlSettings _controls;
     private VisibleMarkerSettings _visibleMarkerSettings;
     private MumbleState _latestMarkerState;
+    private Func<MumbleState>? _readFollowPosition;
+    private bool _followGameRunning;
+    private uint _lastFollowTick;
     private volatile bool _markerWindowVisible;
     private bool _visibleMarkerStopped;
     private VisibleMarkerPresentation _visibleMarkerPresentation = new(
@@ -348,6 +351,7 @@ public sealed class MapOverlayWindow : Window
                 StartTerrainRead(_metadata, activeView.LocationKey);
             }
         }
+        _followGameRunning = gameRunning;
         double facing = MapCoordinateConverter.FacingDegrees(state.AvatarFront);
         _playerArrow.RenderTransform = new RotateTransform(facing);
         if (_metadata is not null && _mapId == state.MapId)
@@ -355,19 +359,7 @@ public sealed class MapOverlayWindow : Window
             MapPoint current = MapCoordinateConverter.ToContinent(state.AvatarPosition, _metadata);
             if (current.IsValid)
             {
-                if (_lastRenderedPoint.IsValid && _lastMarkerView is { } drawn)
-                {
-                    double dx = (current.X - drawn.PlayerContinent.X) * drawn.PixelsPerContinentUnit;
-                    double dy = (current.Y - drawn.PlayerContinent.Y) * drawn.PixelsPerContinentUnit;
-                    bool follow = _controls.ViewMode == MapViewMode.Local;
-                    var movement = follow ? new TranslateTransform(-dx, -dy) : Transform.Identity;
-                    _mapCanvas.RenderTransform = movement;
-                    _terrainLayer.RenderTransform = movement;
-                    _sectorLayer.RenderTransform = movement;
-                    _objectiveCanvas.RenderTransform = movement;
-                    _visibleMarkerCanvas.RenderTransform = movement;
-                    PositionPlayer(drawn, facing, follow ? 0 : dx, follow ? 0 : dy);
-                }
+                MoveMapTo(current, facing);
                 _status.Text = MapStatus(_metadata.Name, current);
                 if (!locationChanged && DateTimeOffset.UtcNow < _nextTileRefresh &&
                     DateTimeOffset.UtcNow < _nextMetadataRefresh &&
@@ -376,6 +368,49 @@ public sealed class MapOverlayWindow : Window
             }
         }
         if (DateTimeOffset.UtcNow >= _retryTilesAfter) StartRender(state);
+    }
+
+    /// <summary>
+    /// Lets the map follow the player on every rendered frame instead of only on the
+    /// 100 ms status loop, so it keeps up with the game's own minimap. The reader is
+    /// only asked for the player's position; tile loading still runs on the slow loop.
+    /// </summary>
+    public void AttachLiveFollow(Func<MumbleState> readPosition)
+    {
+        _readFollowPosition = readPosition;
+        CompositionTarget.Rendering += FollowOnFrame;
+        Closed += (_, _) => CompositionTarget.Rendering -= FollowOnFrame;
+    }
+
+    private void FollowOnFrame(object? sender, EventArgs e)
+    {
+        if (_readFollowPosition is null || !_followGameRunning || !IsVisible) return;
+        MumbleState state = _readFollowPosition();
+        if (!MinimapRefreshPolicy.ShouldFollowFrame(state, _latestMarkerState, _lastFollowTick)) return;
+        _lastFollowTick = state.UiTick;
+        if (_metadata is null || _mapId != state.MapId) return;
+        MapPoint current = MapCoordinateConverter.ToContinent(state.AvatarPosition, _metadata);
+        if (!current.IsValid) return;
+        MoveMapTo(current, MapCoordinateConverter.FacingDegrees(state.AvatarFront));
+    }
+
+    private void MoveMapTo(MapPoint current, double facing)
+    {
+        if (!_lastRenderedPoint.IsValid || _lastMarkerView is not { } drawn)
+        {
+            _playerArrow.RenderTransform = new RotateTransform(facing);
+            return;
+        }
+        double dx = (current.X - drawn.PlayerContinent.X) * drawn.PixelsPerContinentUnit;
+        double dy = (current.Y - drawn.PlayerContinent.Y) * drawn.PixelsPerContinentUnit;
+        bool follow = _controls.ViewMode == MapViewMode.Local;
+        var movement = follow ? new TranslateTransform(-dx, -dy) : Transform.Identity;
+        _mapCanvas.RenderTransform = movement;
+        _terrainLayer.RenderTransform = movement;
+        _sectorLayer.RenderTransform = movement;
+        _objectiveCanvas.RenderTransform = movement;
+        _visibleMarkerCanvas.RenderTransform = movement;
+        PositionPlayer(drawn, facing, follow ? 0 : dx, follow ? 0 : dy);
     }
 
     private void StartRender(MumbleState state)

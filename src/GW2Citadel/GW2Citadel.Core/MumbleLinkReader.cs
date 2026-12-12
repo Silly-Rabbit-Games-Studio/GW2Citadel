@@ -77,6 +77,30 @@ public sealed class MumbleLinkReader : IDisposable
         }
     }
 
+    /// <summary>
+    /// Re-reads the shared memory without the process and staleness checks, for per-frame
+    /// map following between full <see cref="TryRead"/> calls. Only returns a state for the
+    /// game process that the last full read accepted.
+    /// </summary>
+    public MumbleState PeekPosition()
+    {
+        if (_view is null || _lastProcessId is not { } processId) return default;
+        try
+        {
+            _view.ReadArray(0, _snapshot, 0, _snapshot.Length);
+        }
+        catch (IOException)
+        {
+            return default;
+        }
+        catch (ObjectDisposedException)
+        {
+            return default;
+        }
+        MumbleState state = ParseSnapshot(_snapshot);
+        return state.IsConnected && state.ProcessId == processId ? state : default;
+    }
+
     public static MumbleState ParseSnapshot(ReadOnlySpan<byte> snapshot)
     {
         if (snapshot.Length < SnapshotLength)
