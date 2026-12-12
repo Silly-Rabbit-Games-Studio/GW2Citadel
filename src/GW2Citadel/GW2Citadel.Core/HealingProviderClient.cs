@@ -27,7 +27,7 @@ public sealed class HealingProviderClient : IDisposable
 
 	private async Task RunAsync(CancellationToken token)
 	{
-		string text = default(string);
+		string? text = null;
 		while (!token.IsCancellationRequested)
 		{
 			try
@@ -46,7 +46,7 @@ public sealed class HealingProviderClient : IDisposable
 					}
 					if (flag)
 					{
-						using (JsonDocument jsonDocument = JsonDocument.Parse(text))
+						using (JsonDocument jsonDocument = JsonDocument.Parse(text!))
 						{
 							this.EventReceived?.Invoke(jsonDocument.RootElement.Clone());
 						}

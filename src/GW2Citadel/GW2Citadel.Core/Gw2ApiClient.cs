@@ -50,8 +50,8 @@ public sealed class Gw2ApiClient : IDisposable
 		using JsonDocument jsonDocument = JsonDocument.Parse(await charactersResponse.Content.ReadAsStringAsync(token));
 		string[] array = jsonDocument.RootElement.EnumerateArray().Select(delegate(JsonElement character)
 		{
-			string value2 = character.GetProperty("name").GetString();
-			string value3 = character.GetProperty("profession").GetString();
+			string? value2 = character.GetProperty("name").GetString();
+			string? value3 = character.GetProperty("profession").GetString();
 			int @int = character.GetProperty("level").GetInt32();
 			JsonElement value5;
 			int value4 = (character.TryGetProperty("equipment", out value5) ? value5.GetArrayLength() : 0);

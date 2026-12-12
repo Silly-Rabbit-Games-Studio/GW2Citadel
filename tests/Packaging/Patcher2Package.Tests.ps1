@@ -3,6 +3,13 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $builderPath = Join-Path $repoRoot 'scripts\Build-Patcher2Preview.ps1'
 
+if (-not [Security.Cryptography.CngKey]::Exists('GW2Citadel-VisibleMarker-Preview-P256', [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider)) {
+    Describe 'Patcher 2 preview package' {
+        It 'needs the private preview signing key, which only exists on the original build PC' -Skip { }
+    }
+    return
+}
+
 Describe 'Patcher 2 preview package' {
     BeforeAll {
         $script:buildResult = $null

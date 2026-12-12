@@ -584,7 +584,7 @@ public sealed class PowerShellPendingInstallerLauncher : ILiveOfficialArcDpsInst
             AssertConnectedClientIsLaunchedHelper(pipe, helper.Id);
             using var reader = new StreamReader(pipe, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
             using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
-            string requestJson = reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()
+            string requestJson = reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult()
                 ?? throw new InvalidDataException("The update helper sent no authorization challenge.");
             LiveAuthorizationRequest? request = JsonSerializer.Deserialize<LiveAuthorizationRequest>(requestJson);
             LiveArcDpsAuthorization? response = null;
@@ -596,7 +596,7 @@ public sealed class PowerShellPendingInstallerLauncher : ILiveOfficialArcDpsInst
                 authorized ? response : new LiveArcDpsAuthorization(string.Empty, string.Empty, request?.Challenge ?? string.Empty)));
             if (!authorized)
                 throw new UnauthorizedAccessException("The live arcDPS authorization challenge was rejected.");
-            string acknowledgementJson = reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()
+            string acknowledgementJson = reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult()
                 ?? throw new InvalidDataException("The update helper did not acknowledge authorization consumption.");
             LiveAuthorizationAcknowledgement? acknowledgement =
                 JsonSerializer.Deserialize<LiveAuthorizationAcknowledgement>(acknowledgementJson);

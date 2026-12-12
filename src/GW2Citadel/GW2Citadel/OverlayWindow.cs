@@ -35,9 +35,9 @@ public class OverlayWindow : Window, IComponentConnector
 
 	private readonly CancellationTokenSource _shutdown = new CancellationTokenSource();
 
-	private MapOverlayWindow _map;
+	private MapOverlayWindow _map = null!;
 
-	private StatisticsWindow _statistics;
+	private StatisticsWindow _statistics = null!;
 
 	private UpdateStatusWindow _updateStatus = null!;
 
@@ -51,9 +51,9 @@ public class OverlayWindow : Window, IComponentConnector
 
 	private bool _stayOnTop = true;
 
-	internal Button TopmostButton;
+	internal Button TopmostButton = null!;
 
-	internal Ellipse LinkIndicator;
+	internal Ellipse LinkIndicator = null!;
 
 	private bool _contentLoaded;
 
@@ -97,8 +97,8 @@ public class OverlayWindow : Window, IComponentConnector
 		_statistics.Show();
 		try
 		{
-			string previousTooltip = null;
-			Brush previousBrush = null;
+			string? previousTooltip = null;
+			Brush? previousBrush = null;
 			int? previousMapId = null;
 			bool? previousCommander = null;
 			while (!_shutdown.IsCancellationRequested)
@@ -445,7 +445,7 @@ public class OverlayWindow : Window, IComponentConnector
 			return;
 		}
 		object originalSource = e.OriginalSource;
-		for (DependencyObject val = (DependencyObject)((originalSource is DependencyObject) ? originalSource : null); val != null; val = VisualTreeHelper.GetParent(val))
+		for (DependencyObject? val = originalSource as DependencyObject; val != null; val = VisualTreeHelper.GetParent(val))
 		{
 			if ((val is ButtonBase || val is Slider) ? true : false)
 			{

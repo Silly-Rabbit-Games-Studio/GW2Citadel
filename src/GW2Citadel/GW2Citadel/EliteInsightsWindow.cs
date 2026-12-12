@@ -77,7 +77,7 @@ public sealed class EliteInsightsWindow : Window
 			_status.Text = "Elite Insights is not installed. Download it from the official project and extract it into the Elite Insights folder.";
 			return;
 		}
-		string text = FindLatestLog();
+		string? text = FindLatestLog();
 		if (text == null)
 		{
 			_status.Text = "No arcDPS EVTC logs were found yet.";

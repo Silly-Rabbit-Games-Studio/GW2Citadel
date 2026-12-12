@@ -59,15 +59,15 @@ public static class ProfessionCatalog
 
 	public static string Display(uint profession, uint elite)
 	{
-		if (Elite.TryGetValue(elite, out string value))
+		if (Elite.TryGetValue(elite, out string? value))
 		{
-			if (!Core.TryGetValue(profession, out string value2))
+			if (!Core.TryGetValue(profession, out string? value2))
 			{
 				return value;
 			}
 			return value2 + " • " + value;
 		}
-		if (Core.TryGetValue(profession, out string value3))
+		if (Core.TryGetValue(profession, out string? value3))
 		{
 			return value3;
 		}
