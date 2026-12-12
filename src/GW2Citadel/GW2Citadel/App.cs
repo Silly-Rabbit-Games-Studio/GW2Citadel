@@ -9,9 +9,8 @@ using GW2Citadel.Updates;
 
 namespace GW2Citadel;
 
-public class App : Application
+public partial class App : Application
 {
-	private bool _contentLoaded;
 	private UpdateApplicationLifetime? _updates;
 	private OwnedProviderSession? _combatSession;
 	private string? _restartExecutable;
@@ -111,27 +110,5 @@ public class App : Application
 		{
 			base.OnExit(e);
 		}
-	}
-
-	[DebuggerNonUserCode]
-	[GeneratedCode("PresentationBuildTasks", "9.0.18.0")]
-	public void InitializeComponent()
-	{
-		if (!_contentLoaded)
-		{
-			_contentLoaded = true;
-			Uri resourceLocator = new Uri("/GW2Citadel;component/app.xaml", UriKind.Relative);
-			Application.LoadComponent(this, resourceLocator);
-		}
-	}
-
-	[STAThread]
-	[DebuggerNonUserCode]
-	[GeneratedCode("PresentationBuildTasks", "9.0.18.0")]
-	public static void Main()
-	{
-		App app = new App();
-		app.InitializeComponent();
-		app.Run();
 	}
 }

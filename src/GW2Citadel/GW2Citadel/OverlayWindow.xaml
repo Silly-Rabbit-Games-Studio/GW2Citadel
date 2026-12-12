@@ -1,0 +1,20 @@
+<Window x:Class="GW2Citadel.OverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="GW2Citadel" WindowStyle="None" AllowsTransparency="True" Background="#00FFFFFF"
+        Topmost="True" ShowInTaskbar="True" SizeToContent="WidthAndHeight" Left="620" Top="38">
+  <Border Background="#E6161C25" BorderBrush="#88E6B95C" BorderThickness="1" CornerRadius="10" Padding="7"
+          MouseLeftButtonDown="DragToolbar">
+    <StackPanel Orientation="Horizontal">
+      <!-- The text is replaced at startup with the installed version (see RefreshVersionLabel). -->
+      <TextBlock Text="GW2 CITADEL v" Foreground="#E6B95C" FontWeight="Bold" FontSize="14"
+                 VerticalAlignment="Center" Margin="6,0,12,0" />
+      <Button Content="MORE" Padding="10,5" Margin="2"
+              ToolTip="Maps, detailed statistics, tools, setup, and reset options" Click="OpenMainMenu" />
+      <Button x:Name="TopmostButton" Content="TOP" Padding="9,5" Margin="2"
+              ToolTip="Switch between staying over Guild Wars 2 and sitting behind it" Click="ToggleTopmost" />
+      <Ellipse x:Name="LinkIndicator" Width="9" Height="9" Fill="#D95A5A" Margin="10,0,5,0" VerticalAlignment="Center" />
+      <Button Content="X" Padding="8,3" Margin="5,0,0,0" Click="CloseCitadel" />
+    </StackPanel>
+  </Border>
+</Window>
