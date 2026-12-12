@@ -160,9 +160,9 @@ public sealed class UpdateStatusWindow : Window
         Closed += (_, _) => _refreshTimer.Stop();
     }
 
-    public void AttachBelow(Window map)
+    public void AttachBelow(Window owner)
     {
-        _map = map ?? throw new ArgumentNullException(nameof(map));
+        _map = owner ?? throw new ArgumentNullException(nameof(owner));
         _map.LocationChanged += (_, _) => PositionBelowMap();
         _map.SizeChanged += (_, _) => PositionBelowMap();
         _map.IsVisibleChanged += (_, _) => Visibility = _map.IsVisible ? Visibility.Visible : Visibility.Hidden;

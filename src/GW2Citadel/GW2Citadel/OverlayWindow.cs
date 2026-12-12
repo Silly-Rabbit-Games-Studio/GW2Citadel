@@ -79,9 +79,6 @@ public partial class OverlayWindow : Window
 		_settings = SettingsStore.LoadOrCreate();
 		_map = new MapOverlayWindow(24.0, 100.0, _settings.VisibleMarkers, _settings.WvwFollowTeamId);
 		_map.AttachLiveFollow(_mumble.PeekPosition);
-		_updateStatus = new UpdateStatusWindow(_updateNotifications);
-		_updateStatus.AttachBelow(_map);
-		_updateStatus.Show();
 		_statistics = new StatisticsWindow(_statisticsProvider, 340.0, 100.0, _settings.ColumnDetail);
 		_statistics.Personal.RestoreRegion(_settings.PersonalChatRegion);
 		_statistics.Personal.RegionSelected += region =>
@@ -91,6 +88,10 @@ public partial class OverlayWindow : Window
 		};
 		_statistics.Select(StatisticsTab.Personal);
 		_statistics.Show();
+		// Update and compatibility notices sit under the statistics window and move with it.
+		_updateStatus = new UpdateStatusWindow(_updateNotifications);
+		_updateStatus.AttachBelow(_statistics);
+		_updateStatus.Show();
 		try
 		{
 			string? previousTooltip = null;
