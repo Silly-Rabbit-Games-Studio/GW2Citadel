@@ -100,17 +100,24 @@ public sealed class EncounterState
     public EncounterSnapshot CreateSnapshot()
     {
         double seconds = Math.Max(1, Duration.TotalSeconds);
+        // ARC DAMAGE works like arcDPS: a pet's or summon's damage is added to its owner's row,
+        // and players are listed (you, allies and enemy players; enemy summons fold into their enemy). NPCs and siege are not.
         var combat = _damage
-            .Select(pair =>
+            .GroupBy(pair => DamageOwner(pair.Key))
+            .Where(group => IsListedOnDamageMeter(group.Key))
+            .Select(group =>
             {
-                ActorIdentity identity = Identity(pair.Key);
+                ActorIdentity identity = Identity(group.Key);
+                long amount = group.Sum(pair => pair.Value.Amount);
+                string target = group.FirstOrDefault(pair => pair.Key == group.Key).Value.Target
+                    ?? group.OrderByDescending(pair => pair.Value.Amount).First().Value.Target;
                 return new CombatStat(
-                    pair.Key,
-                    identity.DisplayName,
-                    ProfessionFor(pair.Key, identity),
-                    pair.Value.Target,
-                    pair.Value.Amount,
-                    pair.Value.Amount / seconds);
+                    group.Key,
+                    NameFor(group.Key, identity),
+                    ProfessionFor(group.Key, identity),
+                    target,
+                    amount,
+                    amount / seconds);
             })
             .OrderByDescending(x => x.Damage)
             .ToArray();
@@ -139,7 +146,7 @@ public sealed class EncounterState
             double Value(string name, double cap) =>
                 Math.Min(cap, _boons.GetValueOrDefault((id, name)) / (seconds * (cap == 25 ? 1000d : 10d)));
             return new BoonStat(
-                id, identity.DisplayName, ProfessionFor(id, identity),
+                id, NameFor(id, identity), ProfessionFor(id, identity),
                 Value(BoonNames[0], 100), Value(BoonNames[1], 100), Value(BoonNames[2], 25),
                 Value(BoonNames[3], 100), Value(BoonNames[4], 100), Value(BoonNames[5], 100),
                 Value(BoonNames[6], 100), Value(BoonNames[7], 100), Value(BoonNames[8], 25),
@@ -280,7 +287,7 @@ public sealed class EncounterState
                         ? up.Length
                         : Math.Round((up.Max() - now).TotalSeconds, 1);
                 }
-                return new LiveBoonStat(group.Key, identity.DisplayName, ProfessionFor(group.Key, identity), values);
+                return new LiveBoonStat(group.Key, NameFor(group.Key, identity), ProfessionFor(group.Key, identity), values);
             })
             .OrderBy(x => x.Player)
             .ToArray();
@@ -324,13 +331,43 @@ public sealed class EncounterState
             ? value
             : new ActorIdentity(id, "Unknown", "Unknown", ActorKind.Npc, false);
 
-    private string ProfessionFor(ulong id, ActorIdentity identity)
+    // Pets and summons of every profession (ranger pets, minions, clones, turrets, mechs, spirits...)
+    // are tied to the player who owns them through arcDPS's master instance id.
+    // Anything a player creates or uses counts: pets, minions, clones, spirits, turrets, mechs, gadgets
+    // and player-manned siege. Summons of summons are followed up to the player at the top.
+    private ActorIdentity? OwnerOf(ulong id, ActorIdentity identity)
     {
-        if (identity.Kind != ActorKind.Pet || !_observations.TryGetValue(id, out NormalizedActor? actor))
-            return identity.Profession;
-        if (actor.MasterInstanceId == 0 || !_instances.TryGetValue(actor.MasterInstanceId, out ulong ownerId))
-            return identity.Profession;
-        ActorIdentity owner = Identity(ownerId);
-        return $"NPC Pet/Summon - {owner.Profession}";
+        ActorIdentity? owner = null;
+        ulong current = id;
+        for (int depth = 0; depth < 5; depth++)
+        {
+            ActorIdentity currentIdentity = depth == 0 ? identity : Identity(current);
+            if (currentIdentity.Kind is ActorKind.Player or ActorKind.Enemy) break;
+            if (!_observations.TryGetValue(current, out NormalizedActor? actor) || actor.MasterInstanceId == 0 ||
+                !_instances.TryGetValue(actor.MasterInstanceId, out ulong ownerId) || ownerId == current || ownerId == id)
+                break;
+            owner = Identity(ownerId);
+            current = ownerId;
+        }
+        return owner;
     }
+
+    // A summon row names its owner, e.g. "Juvenile Bear (Brightwing)", so pets of different players never blur together.
+    private string NameFor(ulong id, ActorIdentity identity) =>
+        OwnerOf(id, identity) is { } owner ? $"{identity.DisplayName} ({owner.DisplayName})" : identity.DisplayName;
+
+    // Summon damage goes to its owner, ally or enemy.
+    private ulong DamageOwner(ulong id) =>
+        OwnerOf(id, Identity(id)) is { } owner ? owner.AgentId : id;
+
+    private bool IsListedOnDamageMeter(ulong id)
+    {
+        ActorIdentity identity = Identity(id);
+        // An allied summon whose owner arcDPS hasn't linked yet keeps its own row rather than vanishing.
+        return identity.Kind is ActorKind.Player or ActorKind.Enemy ||
+            (identity.Kind is ActorKind.Pet or ActorKind.Siege && identity.IsFriendly && OwnerOf(id, identity) is null);
+    }
+
+    private string ProfessionFor(ulong id, ActorIdentity identity) =>
+        OwnerOf(id, identity) is { } owner ? $"NPC Pet/Summon - {owner.Profession}" : identity.Profession;
 }

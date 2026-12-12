@@ -117,7 +117,7 @@ public sealed class EncounterStateTests
     }
 
     [Fact]
-    public void OwnedSummonRetainsOwnRowAndOwnerProfession()
+    public void SummonDamageIsAddedToItsOwnersRowLikeArcDps()
     {
         var state = new EncounterState();
         var ranger = Actor(10, "Semimira", profession: 4, elite: 55, team: 1, self: true, instance: 7);
@@ -126,11 +126,15 @@ public sealed class EncounterStateTests
         state.Apply(Event(NormalizedEventKind.Agent, 0, ranger));
         state.Apply(Event(NormalizedEventKind.Agent, 0, pet));
         state.Apply(Event(NormalizedEventKind.Damage, 1_000, pet, enemy, amount: 250));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_500, ranger, enemy, amount: 750));
+        state.Apply(Event(NormalizedEventKind.Damage, 2_000, enemy, ranger, amount: 400));
 
-        var row = Assert.Single(state.CreateSnapshot().Combat);
-        Assert.Equal("Juvenile Rock Gazelle", row.Player);
-        Assert.Contains("NPC Pet/Summon", row.Profession);
-        Assert.Contains("Ranger", row.Profession);
+        var rows = state.CreateSnapshot().Combat;
+        Assert.Equal(2, rows.Count);
+        var row = rows.Single(x => x.Player == "Semimira");
+        Assert.Equal("Ranger • Soulbeast", row.Profession);
+        Assert.Equal(1_000, row.Damage);
+        Assert.Contains(rows, x => x.Player == "Enemy" && x.Damage == 400);
     }
 
     [Fact]
@@ -198,6 +202,57 @@ public sealed class EncounterStateTests
 
     private static NormalizedCombatEvent BoonById(uint skillId, long time, NormalizedActor source, NormalizedActor target, long duration) =>
         new(NormalizedEventKind.Boon, "test", ReceivedAt, time, source, target, skillId, DurationMilliseconds: duration);
+
+    [Fact]
+    public void SiegeTurretsAndSummonsOfSummonsAllCountForTheirPlayer()
+    {
+        var state = new EncounterState();
+        var engineer = Actor(10, "Gearwright", profession: 3, elite: 70, team: 1, self: true, instance: 7);
+        var mech = Actor(30, "Jade Mech", master: 7, instance: 50);
+        var mechDrone = Actor(31, "Mech Drone", master: 50);
+        var arrowCart = Actor(32, "Arrow Cart", master: 7);
+        var enemy = Actor(20, "Enemy", profession: 2, team: 2, instance: 9);
+        var enemyPet = Actor(33, "Juvenile Wolf", master: 9);
+        state.Apply(Event(NormalizedEventKind.Agent, 0, engineer));
+        state.Apply(Event(NormalizedEventKind.Agent, 0, enemy));
+        state.Apply(Event(NormalizedEventKind.Agent, 0, mech));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, mech, enemy, amount: 100));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, mechDrone, enemy, amount: 20));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, arrowCart, enemy, amount: 300));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, enemyPet, engineer, amount: 999));
+
+        var rows = state.CreateSnapshot().Combat;
+        Assert.Equal(420, rows.Single(x => x.Player == "Gearwright").Damage);
+        Assert.Equal(999, rows.Single(x => x.Player == "Enemy").Damage); // the enemy's pet folds into the enemy
+        Assert.Equal(2, rows.Count);
+    }
+
+    [Fact]
+    public void EachSummonsDamageGoesToItsOwnOwnerAcrossProfessions()
+    {
+        var state = new EncounterState();
+        var druid = Actor(10, "Leafsong", profession: 4, elite: 5, team: 1, self: true, instance: 7);
+        var untamed = Actor(11, "Wildheart", profession: 4, elite: 72, team: 1, instance: 8);
+        var reaper = Actor(12, "Graveborn", profession: 8, elite: 34, team: 1, instance: 9);
+        var bear = Actor(30, "Juvenile Bear", master: 7);
+        var cat = Actor(31, "Juvenile Jungle Stalker", master: 8);
+        var minion = Actor(32, "Flesh Golem", master: 9);
+        var enemy = Actor(20, "Enemy", profession: 2, team: 2);
+        foreach (var agent in new[] { druid, untamed, reaper })
+            state.Apply(Event(NormalizedEventKind.Agent, 0, agent));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, bear, enemy, amount: 100));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, cat, enemy, amount: 200));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, minion, enemy, amount: 300));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, enemy, druid, amount: 9_999));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, Actor(40, "Veteran Wolf"), druid, amount: 50));
+
+        var rows = state.CreateSnapshot().Combat;
+        Assert.Equal(4, rows.Count); // three allies plus the enemy player; the NPC wolf is left out
+        Assert.Contains(rows, r => r.Player == "Enemy" && r.Damage == 9_999);
+        Assert.Contains(rows, r => r.Player == "Leafsong" && r.Profession == "Ranger • Druid" && r.Damage == 100);
+        Assert.Contains(rows, r => r.Player == "Wildheart" && r.Profession == "Ranger • Untamed" && r.Damage == 200);
+        Assert.Contains(rows, r => r.Player == "Graveborn" && r.Profession == "Necromancer • Reaper" && r.Damage == 300);
+    }
 
     [Fact]
     public void InactivityUsesLastAcceptedCombatActivity()
