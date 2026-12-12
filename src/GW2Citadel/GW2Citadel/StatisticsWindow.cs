@@ -66,7 +66,7 @@ public sealed class StatisticsWindow : Window
             ("Player", "Player"), ("Profession", "Profession"), ("Target", "Target"),
             ("Damage", "Damage"), ("DPS", "Dps")));
         _tabs.Items.Add(MakeTab(StatisticsTab.Healing, "HEALING", Healing,
-            ("Player", "Player"), ("Target", "Target"), ("Profession", "Profession"),
+            ("Healer", "Player"), ("Healed", "Target"), ("Profession", "Profession"),
             ("Healing skill/effect", "Skill"), ("Healing", "Healing"),
             ("HPS", "Hps"), ("Revives", "Revives")));
         _tabs.Items.Add(MakeTab(StatisticsTab.Boons, "BOONS", Boons,

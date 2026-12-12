@@ -11,7 +11,7 @@ public sealed class StatisticsProjectionTests
         var snapshot = new EncounterSnapshot(
             Array.Empty<ActorIdentity>(),
             new[] { new CombatStat(1, "Semimira", "Ranger", "Veteran Wolf", 1840, 920) },
-            new[] { new HealingStat(1, "Semimira", "Ranger", "Water Spirit", 900, 450, 0) },
+            new[] { new HealingStat(1, "Semimira", "Ally", "Ranger", "Water Spirit", 900, 450, 0) },
             Array.Empty<BoonStat>(),
             Array.Empty<NpcStat>(),
             Array.Empty<NpcStat>(),
@@ -27,7 +27,8 @@ public sealed class StatisticsProjectionTests
         Assert.Equal("Veteran Wolf", combat.Target);
         Assert.Equal(1840, combat.Damage);
         Assert.Equal(920, combat.Dps);
-        Assert.Equal("Semimira", healing.Target);
+        Assert.Equal("Semimira", healing.Player);
+        Assert.Equal("Ally", healing.Target);
         Assert.Equal("Water Spirit", healing.Skill);
         Assert.Equal(450, healing.Hps);
     }

@@ -7,7 +7,7 @@ public sealed record CombatStat(
     ulong AgentId, string Player, string Profession, string Target, long Damage, double Dps);
 
 public sealed record HealingStat(
-    ulong AgentId, string Player, string Profession, string Skill, long Healing, double Hps, int Revives);
+    ulong AgentId, string Player, string Target, string Profession, string Skill, long Healing, double Hps, int Revives);
 
 public sealed record BoonStat(
     ulong AgentId, string Player, string Profession,

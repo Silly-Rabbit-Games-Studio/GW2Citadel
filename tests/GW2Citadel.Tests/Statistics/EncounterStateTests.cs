@@ -34,6 +34,23 @@ public sealed class EncounterStateTests
     }
 
     [Fact]
+    public void HealingRowsShowWhoHealedWhom()
+    {
+        var state = new EncounterState();
+        var me = Actor(10, "Semimira", profession: 4, team: 1, self: true);
+        var ally = Actor(11, "Ally", profession: 2, team: 1);
+        state.Apply(Event(NormalizedEventKind.Healing, 1_000, me, ally, amount: 300));
+        state.Apply(Event(NormalizedEventKind.Healing, 2_000, ally, me, amount: 200));
+        state.Apply(Event(NormalizedEventKind.Healing, 3_000, me, ally, amount: 100));
+
+        var rows = state.CreateSnapshot().Healing;
+
+        Assert.Equal(2, rows.Count);
+        Assert.Contains(rows, x => x.Player == "Semimira" && x.Target == "Ally" && x.Healing == 400);
+        Assert.Contains(rows, x => x.Player == "Ally" && x.Target == "Semimira" && x.Healing == 200);
+    }
+
+    [Fact]
     public void ResetClearsEveryEncounterTableTogether()
     {
         var state = new EncounterState();

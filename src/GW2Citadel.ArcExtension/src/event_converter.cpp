@@ -152,7 +152,12 @@ std::optional<ConvertedEvent> ConvertLocalHealing(
     if (callback_revision != 1) return std::nullopt;
     if (event.is_statechange != CBTS_COMBAT || event.is_activation != 0 || event.is_buffremove != 0) return std::nullopt;
     if (event.is_shields != 0) return std::nullopt;
-    if (source == nullptr || source->self == 0) return std::nullopt;
+    // Only heals that involve the local player: ones they give, and ones they receive.
+    // arcDPS does not report heals between two other players.
+    if (source == nullptr) return std::nullopt;
+    const bool by_me = source->self != 0;
+    const bool on_me = target != nullptr && target->self != 0;
+    if (!by_me && !on_me) return std::nullopt;
 
     std::int64_t healed = 0;
     if (event.buff == 0) {

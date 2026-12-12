@@ -226,20 +226,30 @@ bool LocalHealingByThePlayerIsConverted() {
         b.has_value() && b->kind == ConvertedEventKind::Healing && b->amount == 310;
 }
 
+bool LocalHealingReceivedFromASquadmateIsConverted() {
+    const ag self = Actor(1001, "Me", 3, 0, 1, true);
+    const ag healer = Actor(3003, "Squad healer", 2, 0, 1);
+    const auto heal = ConvertLocalHealing(Combat(3003, 1001, 5503, 900), &healer, &self, "Healing Spring");
+    return heal.has_value() && heal->kind == ConvertedEventKind::Healing && heal->amount == 900 &&
+        heal->source.event_agent == 3003 && heal->target.event_agent == 1001;
+}
+
 bool LocalHealingIgnoresDamageBarrierOthersAndNonStrikes() {
     const ag self = Actor(1001, "Me", 3, 0, 1, true);
     const ag other = Actor(3003, "Someone else", 2, 0, 1);
     cbtevent damage = Combat(1001, 2002, 5503, -900);
     cbtevent barrier = Combat(1001, 2002, 5503, 900);
     barrier.is_shields = 1;
-    cbtevent fromOther = Combat(3003, 1001, 5503, 900);
+    const ag ally = Actor(2002, "Ally", 2, 0, 1);
+    cbtevent betweenOthers = Combat(3003, 2002, 5503, 900);
     cbtevent blocked = Combat(1001, 2002, 5503, 900);
     blocked.result = 3;
     cbtevent removal = Combat(1001, 2002, 5503, 900);
     removal.is_buffremove = 1;
     return !ConvertLocalHealing(damage, &self, nullptr, "x").has_value() &&
         !ConvertLocalHealing(barrier, &self, nullptr, "x").has_value() &&
-        !ConvertLocalHealing(fromOther, &other, &self, "x").has_value() &&
+        !ConvertLocalHealing(betweenOthers, &other, &ally, "x").has_value() &&
+        !ConvertLocalHealing(betweenOthers, &other, nullptr, "x").has_value() &&
         !ConvertLocalHealing(blocked, &self, nullptr, "x").has_value() &&
         !ConvertLocalHealing(removal, &self, nullptr, "x").has_value() &&
         !ConvertLocalHealing(Combat(1001, 2002, 5503, 900), nullptr, nullptr, "x").has_value();
@@ -250,8 +260,10 @@ bool LocalHealingIgnoresDamageBarrierOthersAndNonStrikes() {
 int main() {
     if (!LocalHealingByThePlayerIsConverted())
         return Fail("Local-callback healing by the player must become Healing events.");
+    if (!LocalHealingReceivedFromASquadmateIsConverted())
+        return Fail("Heals the player receives from squadmates must become Healing events.");
     if (!LocalHealingIgnoresDamageBarrierOthersAndNonStrikes())
-        return Fail("Local healing conversion must ignore damage, barrier, other sources and non-strike results.");
+        return Fail("Local healing conversion must ignore damage, barrier, heals between other players and non-strike results.");
     if (!NegativeAmountsRemainUnsupported())
         return Fail("Negative callback amounts must remain unsupported rather than inferred as healing.");
     if (!PreservesBoonRecipientAndDuration())

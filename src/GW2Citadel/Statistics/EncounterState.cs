@@ -18,7 +18,7 @@ public sealed class EncounterState
     private readonly Dictionary<ulong, ActorIdentity> _identities = new();
     private readonly Dictionary<ushort, ulong> _instances = new();
     private readonly Dictionary<ulong, (long Amount, string Target)> _damage = new();
-    private readonly Dictionary<ulong, (long Amount, string Skill)> _healing = new();
+    private readonly Dictionary<(ulong Healer, ulong Target), (long Amount, string Skill)> _healing = new();
     private readonly Dictionary<(ulong Agent, string Boon), long> _boons = new();
     private readonly Dictionary<ulong, long> _npcDamage = new();
     private readonly RealTimeFeed _realTime = new();
@@ -99,11 +99,13 @@ public sealed class EncounterState
         var healing = _healing
             .Select(pair =>
             {
-                ActorIdentity identity = Identity(pair.Key);
+                // Healer 0 = an older add-on that only reports the local player's own heals.
+                ActorIdentity healer = Identity(pair.Key.Healer);
                 return new HealingStat(
-                    pair.Key,
-                    identity.DisplayName,
-                    ProfessionFor(pair.Key, identity),
+                    pair.Key.Healer,
+                    pair.Key.Healer == 0 ? "You" : healer.DisplayName,
+                    Identity(pair.Key.Target).DisplayName,
+                    pair.Key.Healer == 0 ? string.Empty : ProfessionFor(pair.Key.Healer, healer),
                     pair.Value.Skill,
                     pair.Value.Amount,
                     pair.Value.Amount / seconds,
@@ -166,11 +168,12 @@ public sealed class EncounterState
 
     private void AddHealing(NormalizedCombatEvent record)
     {
-        ulong id = record.Target?.Id ?? record.Actor?.Id ?? 0;
-        if (id == 0)
+        ulong target = record.Target?.Id ?? record.Actor?.Id ?? 0;
+        if (target == 0)
             return;
-        var previous = _healing.GetValueOrDefault(id);
-        _healing[id] = (
+        var key = (record.Actor?.Id ?? 0, target);
+        var previous = _healing.GetValueOrDefault(key);
+        _healing[key] = (
             previous.Amount + record.Amount,
             string.IsNullOrWhiteSpace(record.SkillName) ? previous.Skill ?? "Healing effect" : record.SkillName);
     }

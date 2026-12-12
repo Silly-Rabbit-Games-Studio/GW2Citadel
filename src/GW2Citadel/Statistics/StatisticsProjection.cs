@@ -12,7 +12,7 @@ public static class StatisticsProjection
 
     public static IReadOnlyList<HealingRow> Healing(EncounterSnapshot snapshot) =>
         snapshot.Healing.Select(x => new HealingRow(
-            x.Player, x.Player, x.Profession, x.Skill, Clamp(x.Healing), x.Hps, x.Revives)).ToArray();
+            x.Player, x.Target, x.Profession, x.Skill, Clamp(x.Healing), x.Hps, x.Revives)).ToArray();
 
     public static IReadOnlyList<BoonRow> Boons(EncounterSnapshot snapshot) =>
         snapshot.Boons.Select(x => new BoonRow(
