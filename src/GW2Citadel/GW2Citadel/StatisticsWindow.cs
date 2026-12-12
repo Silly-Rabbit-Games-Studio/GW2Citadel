@@ -35,6 +35,7 @@ public sealed class StatisticsWindow : Window
     public ObservableCollection<CombatRow> Combat { get; } = new();
     public ObservableCollection<HealingRow> Healing { get; } = new();
     public ObservableCollection<BoonRow> Boons { get; } = new();
+    public ObservableCollection<BoonRow> BoonUptime { get; } = new();
     public ObservableCollection<NpcRow> Npcs { get; } = new();
     public ObservableCollection<NpcRow> Siege { get; } = new();
     public ObservableCollection<RealTimeRow> RealTime { get; } = new();
@@ -76,6 +77,13 @@ public sealed class StatisticsWindow : Window
             ("Prot s", "Protection"), ("Fury s", "Fury"), ("Regen s", "Regeneration"),
             ("Resol s", "Resolution"), ("Vigor s", "Vigor"), ("Stab ×", "Stability"),
             ("Aegis s", "Aegis"), ("Swift s", "Swiftness"), ("Resist s", "Resistance")));
+        // Whole-fight view: % of the fight each boon was up (average stacks for Might and Stability).
+        _tabs.Items.Add(MakeTab(StatisticsTab.BoonUptime, "BOON UPTIME", BoonUptime,
+            ("Player", "Player"), ("Profession", "Profession"),
+            ("Quick %", "Quickness"), ("Alac %", "Alacrity"), ("Might", "Might"),
+            ("Prot %", "Protection"), ("Fury %", "Fury"), ("Regen %", "Regeneration"),
+            ("Resol %", "Resolution"), ("Vigor %", "Vigor"), ("Stab", "Stability"),
+            ("Aegis %", "Aegis"), ("Swift %", "Swiftness"), ("Resist %", "Resistance")));
         _tabs.Items.Add(MakeTab(StatisticsTab.Npcs, "NPCS", Npcs,
             ("NPC", "Npc"), ("Target/Owner", "Target"), ("Type", "Type"),
             ("Damage taken", "DamageTaken")));
@@ -198,6 +206,7 @@ public sealed class StatisticsWindow : Window
         Replace(Combat, _combatModule.Render(snapshot));
         Replace(Healing, _healingModule.Render(snapshot));
         Replace(Boons, _boonModule.Render(snapshot));
+        Replace(BoonUptime, StatisticsProjection.Boons(snapshot.Encounter));
         _activeBoons = snapshot.Encounter.ActiveBoons;
         ApplyLiveBoonColumns();
         Replace(Npcs, StatisticsProjection.Npcs(snapshot.Encounter));

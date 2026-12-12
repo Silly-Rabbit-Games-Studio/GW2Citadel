@@ -209,6 +209,7 @@ public partial class OverlayWindow : Window
 		contextMenu.Items.Add(MakeStatisticsItem("ARCDPS / EXTENSION", StatisticsTab.Combat));
 		contextMenu.Items.Add(MakeStatisticsItem("HEALING", StatisticsTab.Healing));
 		contextMenu.Items.Add(MakeStatisticsItem("BOONS", StatisticsTab.Boons));
+		contextMenu.Items.Add(MakeStatisticsItem("BOON UPTIME", StatisticsTab.BoonUptime));
 		contextMenu.Items.Add(MakeStatisticsItem("NPCS", StatisticsTab.Npcs));
 		contextMenu.Items.Add(MakeStatisticsItem("WVW SIEGE", StatisticsTab.Siege));
 		contextMenu.Items.Add(MakeStatisticsItem("REAL TIME", StatisticsTab.RealTime));
@@ -287,6 +288,7 @@ public partial class OverlayWindow : Window
 				(object)MakeStatisticsItem("ARCDPS / EXTENSION", StatisticsTab.Combat),
 				(object)MakeStatisticsItem("HEALING", StatisticsTab.Healing),
 				(object)MakeStatisticsItem("BOONS", StatisticsTab.Boons),
+				(object)MakeStatisticsItem("BOON UPTIME", StatisticsTab.BoonUptime),
 				(object)MakeStatisticsItem("NPCS", StatisticsTab.Npcs),
 				(object)MakeStatisticsItem("WVW SIEGE", StatisticsTab.Siege),
 				(object)MakeStatisticsItem("REAL TIME", StatisticsTab.RealTime)

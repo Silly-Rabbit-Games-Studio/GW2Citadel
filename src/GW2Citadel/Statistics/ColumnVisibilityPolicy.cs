@@ -13,6 +13,7 @@ public static class ColumnVisibilityPolicy
             [StatisticsTab.Combat] = Set("Player", "Profession", "Damage", "Dps"),
             [StatisticsTab.Healing] = Set("Player", "Healing", "Hps"),
             [StatisticsTab.Boons] = AllBoons,
+            [StatisticsTab.BoonUptime] = AllBoons,
             [StatisticsTab.Npcs] = Set("Npc", "Type", "DamageTaken"),
             [StatisticsTab.Siege] = Set("Npc", "Type", "DamageTaken"),
             [StatisticsTab.RealTime] = Set("Time", "Category", "Summary")
@@ -24,6 +25,7 @@ public static class ColumnVisibilityPolicy
             [StatisticsTab.Combat] = Set("Player", "Profession", "Target", "Damage", "Dps"),
             [StatisticsTab.Healing] = Set("Player", "Target", "Profession", "Healing", "Hps"),
             [StatisticsTab.Boons] = AllBoons,
+            [StatisticsTab.BoonUptime] = AllBoons,
             [StatisticsTab.Npcs] = Set("Npc", "Target", "Type", "DamageTaken"),
             [StatisticsTab.Siege] = Set("Npc", "Target", "Type", "DamageTaken"),
             [StatisticsTab.RealTime] = Set("Time", "Source", "Category", "Actor", "Target", "Summary")
