@@ -6,9 +6,21 @@ namespace GW2Citadel.Statistics;
 
 public static class StatisticsProjection
 {
-    public static IReadOnlyList<CombatRow> Combat(EncounterSnapshot snapshot) =>
-        snapshot.Combat.Select(x => new CombatRow(
-            x.Player, x.Profession, x.Target, Clamp(x.Damage), x.Dps)).ToArray();
+    // Owners' rows already include their pets and summons. With showSummons (the Detailed column
+    // setting) each summon is also listed under its owner, like arcDPS's pet breakdown.
+    public static IReadOnlyList<CombatRow> Combat(EncounterSnapshot snapshot, bool showSummons = false)
+    {
+        var rows = new List<CombatRow>();
+        foreach (CombatStat x in snapshot.Combat)
+        {
+            rows.Add(new CombatRow(x.Player, x.Profession, x.Target, Clamp(x.Damage), x.Dps));
+            if (!showSummons) continue;
+            foreach (SummonCombatStat summon in snapshot.SummonCombat.Where(s => s.OwnerId == x.AgentId))
+                rows.Add(new CombatRow("   ↳ " + summon.Stat.Player, summon.Stat.Profession, summon.Stat.Target,
+                    Clamp(summon.Stat.Damage), summon.Stat.Dps));
+        }
+        return rows;
+    }
 
     public static IReadOnlyList<HealingRow> Healing(EncounterSnapshot snapshot) =>
         snapshot.Healing.Select(x => new HealingRow(

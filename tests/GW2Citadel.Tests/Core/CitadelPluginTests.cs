@@ -1,3 +1,4 @@
+using System.Linq;
 using GW2Citadel.Core;
 using Xunit;
 
@@ -66,27 +67,37 @@ public sealed class CitadelPluginTests : IDisposable
     }
 
     [Fact]
-    public void RefusesWhileTheGameIsRunning()
+    public void UpdatesWhileTheGameIsRunningAndHasThePluginOpen()
     {
-        Assert.Throws<InvalidOperationException>(() =>
-            CitadelPlugin.Install(_game, new byte[] { 1 }, () => true, Now));
-        Assert.False(File.Exists(Path.Combine(_game, CitadelPlugin.FileName)));
+        string target = Path.Combine(_game, CitadelPlugin.FileName);
+        File.WriteAllBytes(target, new byte[] { 4 });
+        // A loaded DLL can be renamed but not overwritten; this handle behaves the same way.
+        using (var loaded = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+        {
+            string? backup = CitadelPlugin.Install(_game, new byte[] { 5 }, () => true, Now);
+
+            Assert.NotNull(backup);
+            Assert.Equal(new byte[] { 5 }, File.ReadAllBytes(target));
+            Assert.Equal(4, loaded.ReadByte()); // the game keeps its old copy until it restarts
+        }
+        Assert.Equal(new byte[] { 4 }, File.ReadAllBytes(Directory.GetFiles(_game, "*.citadel-backup-*").Single()));
+        Assert.Empty(Directory.GetFiles(_game, "*.citadel-new"));
     }
 
     [Fact]
-    public void AutoUpdateOnlyReplacesAnInstalledOutdatedPluginWhileTheGameIsClosed()
+    public void AutoUpdateReplacesAnInstalledOutdatedPluginEvenWhileTheGameRuns()
     {
         string target = Path.Combine(_game, CitadelPlugin.FileName);
         Assert.False(CitadelPlugin.TryAutoUpdate(_game, new byte[] { 5 }, () => false, Now));
         Assert.False(File.Exists(target));
 
         File.WriteAllBytes(target, new byte[] { 4 });
-        Assert.False(CitadelPlugin.TryAutoUpdate(_game, new byte[] { 5 }, () => true, Now));
-        Assert.Equal(new byte[] { 4 }, File.ReadAllBytes(target));
-
-        Assert.True(CitadelPlugin.TryAutoUpdate(_game, new byte[] { 5 }, () => false, Now));
+        Assert.True(CitadelPlugin.TryAutoUpdate(_game, new byte[] { 5 }, () => true, Now));
         Assert.Equal(new byte[] { 5 }, File.ReadAllBytes(target));
-        Assert.False(CitadelPlugin.TryAutoUpdate(_game, new byte[] { 5 }, () => false, Now));
-        Assert.False(CitadelPlugin.TryAutoUpdate(null, new byte[] { 5 }, () => false, Now));
+
+        Assert.True(CitadelPlugin.TryAutoUpdate(_game, new byte[] { 6 }, () => false, Now.AddMinutes(1)));
+        Assert.Equal(new byte[] { 6 }, File.ReadAllBytes(target));
+        Assert.False(CitadelPlugin.TryAutoUpdate(_game, new byte[] { 6 }, () => false, Now));
+        Assert.False(CitadelPlugin.TryAutoUpdate(null, new byte[] { 6 }, () => false, Now));
     }
 }

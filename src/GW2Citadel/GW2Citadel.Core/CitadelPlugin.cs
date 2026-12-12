@@ -53,15 +53,18 @@ public static class CitadelPlugin
         return new CitadelPluginStatus(arcDps, same ? CitadelPluginState.UpToDate : CitadelPluginState.DifferentVersion);
     }
 
-    /// <summary>Installs or updates the plugin. Returns the backup path, if a previous copy was kept.</summary>
+    /// <summary>
+    /// Installs or updates the plugin. Returns the backup path, if a previous copy was kept.
+    /// This works while Guild Wars 2 is running: Windows won't let a loaded DLL be overwritten,
+    /// but it can be renamed, so the in-use copy is renamed to its dated backup name and the new
+    /// copy takes its place. The game keeps using the old one until it next starts.
+    /// </summary>
     public static string? Install(string folder, byte[] bundled, Func<bool> isGameRunning, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(bundled);
         ArgumentNullException.ThrowIfNull(isGameRunning);
         if (bundled.Length == 0) throw new InvalidDataException("This copy of the app has no built-in plugin.");
         if (!IsGameFolder(folder)) throw new DirectoryNotFoundException("Guild Wars 2 was not found in that folder.");
-        if (isGameRunning())
-            throw new InvalidOperationException("Close Guild Wars 2 first. The plugin can't be replaced while the game is running.");
 
         string target = Path.Combine(folder, FileName);
         string temp = target + ".citadel-new";
@@ -77,7 +80,15 @@ public static class CitadelPlugin
                     return null;
                 }
                 backup = target + ".citadel-backup-" + now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-                File.Replace(temp, target, backup, ignoreMetadataErrors: true);
+                if (isGameRunning())
+                {
+                    SwapInUse(temp, target, backup);
+                }
+                else
+                {
+                    try { File.Replace(temp, target, backup, ignoreMetadataErrors: true); }
+                    catch (IOException) when (File.Exists(target) && File.Exists(temp)) { SwapInUse(temp, target, backup); }
+                }
             }
             else
             {
@@ -91,17 +102,40 @@ public static class CitadelPlugin
         return backup;
     }
 
+    // Renames the (possibly loaded) plugin to its backup name, then moves the new copy in.
+    // If the move fails, the original is put back so the game folder is never left without a plugin.
+    private static void SwapInUse(string temp, string target, string backup)
+    {
+        File.Move(target, backup);
+        try
+        {
+            File.Move(temp, target);
+        }
+        catch
+        {
+            if (!File.Exists(target)) File.Move(backup, target);
+            throw;
+        }
+    }
+
     /// <summary>
-    /// Keeps an already-installed plugin in step with the one built into this app version.
-    /// Does nothing when the player never installed it, when it is current, or while the
-    /// game is running (it will try again next time). Returns true when it replaced the plugin.
+    /// Keeps an already-installed plugin in step with the one built into this app version,
+    /// even while the game is running (the new copy is used from the next game start).
+    /// Does nothing when the player never installed it or when it is current.
+    /// Returns true when it replaced the plugin.
     /// </summary>
     public static bool TryAutoUpdate(string? folder, byte[]? bundled, Func<bool> isGameRunning, DateTimeOffset now)
     {
         if (folder is null || bundled is null || bundled.Length == 0) return false;
         if (Check(folder, bundled).Plugin != CitadelPluginState.DifferentVersion) return false;
-        if (isGameRunning()) return false;
-        Install(folder, bundled, isGameRunning, now);
-        return true;
+        try
+        {
+            Install(folder, bundled, isGameRunning, now);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false; // tried again next time
+        }
     }
 }

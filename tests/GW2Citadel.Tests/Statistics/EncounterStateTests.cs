@@ -228,6 +228,29 @@ public sealed class EncounterStateTests
     }
 
     [Fact]
+    public void DetailedViewListsEachPetUnderItsOwnerOtherwiseOnlyTheMergedRow()
+    {
+        var state = new EncounterState();
+        var ranger = Actor(10, "Semimira", profession: 4, elite: 72, team: 1, self: true, instance: 7);
+        var jellyfish = Actor(30, "Juvenile Blue Jellyfish", master: 7);
+        var enemy = Actor(20, "Enemy", profession: 1, team: 2);
+        state.Apply(Event(NormalizedEventKind.Agent, 0, ranger));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, ranger, enemy, amount: 11_111));
+        state.Apply(Event(NormalizedEventKind.Damage, 1_000, jellyfish, enemy, amount: 1_508));
+        var snapshot = state.CreateSnapshot();
+
+        var merged = StatisticsProjection.Combat(snapshot);
+        Assert.Equal(12_619, Assert.Single(merged).Damage);
+
+        var detailed = StatisticsProjection.Combat(snapshot, showSummons: true);
+        Assert.Equal(2, detailed.Count);
+        Assert.Equal("Semimira", detailed[0].Player);
+        Assert.Equal(12_619, detailed[0].Damage);
+        Assert.Equal("   ↳ Juvenile Blue Jellyfish (Semimira)", detailed[1].Player);
+        Assert.Equal(1_508, detailed[1].Damage);
+    }
+
+    [Fact]
     public void EachSummonsDamageGoesToItsOwnOwnerAcrossProfessions()
     {
         var state = new EncounterState();
