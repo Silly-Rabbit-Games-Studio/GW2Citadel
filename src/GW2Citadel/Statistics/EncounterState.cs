@@ -101,7 +101,7 @@ public sealed class EncounterState
     {
         double seconds = Math.Max(1, Duration.TotalSeconds);
         // ARC DAMAGE works like arcDPS: a pet's or summon's damage is added to its owner's row,
-        // and only you, your squad/allies and their summons are listed (no enemy players, NPCs or siege).
+        // and players are listed (you, allies and enemy players; enemy summons fold into their enemy). NPCs and siege are not.
         var combat = _damage
             .GroupBy(pair => DamageOwner(pair.Key))
             .Where(group => IsListedOnDamageMeter(group.Key))
@@ -356,7 +356,7 @@ public sealed class EncounterState
     private string NameFor(ulong id, ActorIdentity identity) =>
         OwnerOf(id, identity) is { } owner ? $"{identity.DisplayName} ({owner.DisplayName})" : identity.DisplayName;
 
-    // Summon damage goes to its owner; a summon whose owner is an enemy is dropped with that enemy.
+    // Summon damage goes to its owner, ally or enemy.
     private ulong DamageOwner(ulong id) =>
         OwnerOf(id, Identity(id)) is { } owner ? owner.AgentId : id;
 
@@ -364,7 +364,7 @@ public sealed class EncounterState
     {
         ActorIdentity identity = Identity(id);
         // An allied summon whose owner arcDPS hasn't linked yet keeps its own row rather than vanishing.
-        return identity.Kind == ActorKind.Player ||
+        return identity.Kind is ActorKind.Player or ActorKind.Enemy ||
             (identity.Kind is ActorKind.Pet or ActorKind.Siege && identity.IsFriendly && OwnerOf(id, identity) is null);
     }
 

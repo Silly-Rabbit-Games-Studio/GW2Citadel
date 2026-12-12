@@ -129,10 +129,12 @@ public sealed class EncounterStateTests
         state.Apply(Event(NormalizedEventKind.Damage, 1_500, ranger, enemy, amount: 750));
         state.Apply(Event(NormalizedEventKind.Damage, 2_000, enemy, ranger, amount: 400));
 
-        var row = Assert.Single(state.CreateSnapshot().Combat);
-        Assert.Equal("Semimira", row.Player);
+        var rows = state.CreateSnapshot().Combat;
+        Assert.Equal(2, rows.Count);
+        var row = rows.Single(x => x.Player == "Semimira");
         Assert.Equal("Ranger • Soulbeast", row.Profession);
         Assert.Equal(1_000, row.Damage);
+        Assert.Contains(rows, x => x.Player == "Enemy" && x.Damage == 400);
     }
 
     [Fact]
@@ -219,9 +221,10 @@ public sealed class EncounterStateTests
         state.Apply(Event(NormalizedEventKind.Damage, 1_000, arrowCart, enemy, amount: 300));
         state.Apply(Event(NormalizedEventKind.Damage, 1_000, enemyPet, engineer, amount: 999));
 
-        var row = Assert.Single(state.CreateSnapshot().Combat);
-        Assert.Equal("Gearwright", row.Player);
-        Assert.Equal(420, row.Damage);
+        var rows = state.CreateSnapshot().Combat;
+        Assert.Equal(420, rows.Single(x => x.Player == "Gearwright").Damage);
+        Assert.Equal(999, rows.Single(x => x.Player == "Enemy").Damage); // the enemy's pet folds into the enemy
+        Assert.Equal(2, rows.Count);
     }
 
     [Fact]
@@ -244,7 +247,8 @@ public sealed class EncounterStateTests
         state.Apply(Event(NormalizedEventKind.Damage, 1_000, Actor(40, "Veteran Wolf"), druid, amount: 50));
 
         var rows = state.CreateSnapshot().Combat;
-        Assert.Equal(3, rows.Count);
+        Assert.Equal(4, rows.Count); // three allies plus the enemy player; the NPC wolf is left out
+        Assert.Contains(rows, r => r.Player == "Enemy" && r.Damage == 9_999);
         Assert.Contains(rows, r => r.Player == "Leafsong" && r.Profession == "Ranger • Druid" && r.Damage == 100);
         Assert.Contains(rows, r => r.Player == "Wildheart" && r.Profession == "Ranger • Untamed" && r.Damage == 200);
         Assert.Contains(rows, r => r.Player == "Graveborn" && r.Profession == "Necromancer • Reaper" && r.Damage == 300);
