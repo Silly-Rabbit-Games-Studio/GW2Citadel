@@ -15,6 +15,8 @@ public sealed record BoonStat(
     double Fury, double Regeneration, double Resolution, double Vigor,
     double Stability, double Aegis, double Swiftness, double Resistance);
 
+public sealed record SummonCombatStat(ulong OwnerId, CombatStat Stat);
+
 public sealed record LiveBoonStat(
     ulong AgentId, string Player, string Profession, IReadOnlyDictionary<string, double> Boons);
 
@@ -34,4 +36,6 @@ public sealed record EncounterSnapshot(
     public IReadOnlyList<RealTimeEntry> RealTime { get; init; } = Array.Empty<RealTimeEntry>();
     public IReadOnlySet<string> ActiveBoons { get; init; } = new HashSet<string>();
     public IReadOnlyList<LiveBoonStat> LiveBoons { get; init; } = Array.Empty<LiveBoonStat>();
+    // Each pet's/summon's own damage (already included in its owner's Combat row), for the Detailed view.
+    public IReadOnlyList<SummonCombatStat> SummonCombat { get; init; } = Array.Empty<SummonCombatStat>();
 }

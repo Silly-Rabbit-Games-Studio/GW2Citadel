@@ -171,7 +171,19 @@ public sealed class EncounterState
         {
             RealTime = _realTime.Snapshot(),
             ActiveBoons = ActiveBoonsAt(DateTimeOffset.UtcNow),
-            LiveBoons = LiveBoonsAt(DateTimeOffset.UtcNow)
+            LiveBoons = LiveBoonsAt(DateTimeOffset.UtcNow),
+            SummonCombat = _damage
+                .Where(pair => DamageOwner(pair.Key) != pair.Key && IsListedOnDamageMeter(DamageOwner(pair.Key)))
+                .Select(pair =>
+                {
+                    ActorIdentity identity = Identity(pair.Key);
+                    return new SummonCombatStat(
+                        DamageOwner(pair.Key),
+                        new CombatStat(pair.Key, NameFor(pair.Key, identity), ProfessionFor(pair.Key, identity),
+                            pair.Value.Target, pair.Value.Amount, pair.Value.Amount / seconds));
+                })
+                .OrderByDescending(x => x.Stat.Damage)
+                .ToArray()
         };
     }
 

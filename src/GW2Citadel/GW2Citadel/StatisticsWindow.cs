@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -155,7 +155,9 @@ public sealed class StatisticsWindow : Window
 
     public void SetColumnDetail(ColumnDetailLevel level)
     {
+        bool summonsChanged = (ColumnDetail == ColumnDetailLevel.Detailed) != (level == ColumnDetailLevel.Detailed);
         ColumnDetail = Enum.IsDefined(level) ? level : ColumnDetailLevel.Essential;
+        if (summonsChanged && _provider is not null) _dirty = true;
         foreach ((StatisticsTab tab, DataGrid grid) in _grids)
         foreach (DataGridColumn column in grid.Columns)
             column.Visibility = ColumnVisibilityPolicy.IsVisible(tab, column.SortMemberPath, ColumnDetail)
@@ -203,7 +205,7 @@ public sealed class StatisticsWindow : Window
     public void Render(OwnedStatisticsSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        Replace(Combat, _combatModule.Render(snapshot));
+        Replace(Combat, _combatModule.Render(snapshot, showSummons: ColumnDetail == ColumnDetailLevel.Detailed));
         Replace(Healing, _healingModule.Render(snapshot));
         Replace(Boons, _boonModule.Render(snapshot));
         Replace(BoonUptime, StatisticsProjection.Boons(snapshot.Encounter));

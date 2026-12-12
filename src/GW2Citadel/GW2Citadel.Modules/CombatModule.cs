@@ -11,6 +11,6 @@ public sealed class CombatModule : IOverlayModule
 
 	public bool IsEnabled { get; set; } = true;
 
-	public IReadOnlyList<CombatRow> Render(OwnedStatisticsSnapshot snapshot) =>
-		StatisticsProjection.Combat(snapshot.Encounter);
+	public IReadOnlyList<CombatRow> Render(OwnedStatisticsSnapshot snapshot, bool showSummons = false) =>
+		StatisticsProjection.Combat(snapshot.Encounter, showSummons);
 }
