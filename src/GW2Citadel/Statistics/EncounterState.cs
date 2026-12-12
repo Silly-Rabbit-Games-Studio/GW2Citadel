@@ -28,8 +28,12 @@ public sealed class EncounterState
     private readonly Dictionary<ulong, (long Amount, string Target)> _damage = new();
     private readonly Dictionary<(ulong Healer, ulong Target), (long Amount, string Skill)> _healing = new();
     private readonly Dictionary<(ulong Agent, string Boon), long> _boons = new();
-    // When each boon (on anyone) is due to run out, so the BOONS tab can show only boons that are up now.
-    private readonly Dictionary<string, DateTimeOffset> _boonExpiry = new(StringComparer.Ordinal);
+    // Boons up right now: per character and boon, when each stack runs out.
+    // Might and Stability stack in intensity (parallel stacks); the others queue their duration.
+    private readonly Dictionary<(ulong Agent, string Boon), List<DateTimeOffset>> _liveBoons = new();
+    private static readonly HashSet<string> IntensityBoons = new(StringComparer.Ordinal) { "Might", "Stability" };
+    public const byte BuffRemoveSingle = 71;
+    public const byte BuffRemoveAll = 72;
     private readonly Dictionary<ulong, long> _npcDamage = new();
     private readonly RealTimeFeed _realTime = new();
     private long? _firstProviderTime;
@@ -61,6 +65,9 @@ public sealed class EncounterState
                 AddHealing(record);
                 Touch(record);
                 break;
+            case NormalizedEventKind.Boon when record.StateChange is BuffRemoveSingle or BuffRemoveAll && record.Target is not null:
+                RemoveBoon(record);
+                break;
             case NormalizedEventKind.Boon when record.DurationMilliseconds > 0 && record.Target is not null:
                 AddBoon(record);
                 Touch(record);
@@ -79,7 +86,7 @@ public sealed class EncounterState
         _damage.Clear();
         _healing.Clear();
         _boons.Clear();
-        _boonExpiry.Clear();
+        _liveBoons.Clear();
         _npcDamage.Clear();
         _realTime.Clear();
         _firstProviderTime = null;
@@ -156,7 +163,8 @@ public sealed class EncounterState
             Duration)
         {
             RealTime = _realTime.Snapshot(),
-            ActiveBoons = ActiveBoonsAt(DateTimeOffset.UtcNow)
+            ActiveBoons = ActiveBoonsAt(DateTimeOffset.UtcNow),
+            LiveBoons = LiveBoonsAt(DateTimeOffset.UtcNow)
         };
     }
 
@@ -193,20 +201,89 @@ public sealed class EncounterState
 
     private void AddBoon(NormalizedCombatEvent record)
     {
-        string? canonical = BoonIds.TryGetValue(record.SkillId, out string? byId)
-            ? byId
-            : BoonNames.FirstOrDefault(x => x.Equals(record.SkillName, StringComparison.OrdinalIgnoreCase));
+        string? canonical = Canonical(record);
         if (canonical is null)
             return;
         var key = (record.Target!.Id, canonical);
         _boons[key] = _boons.GetValueOrDefault(key) + record.DurationMilliseconds;
-        DateTimeOffset expires = record.ReceivedAt.AddMilliseconds(record.DurationMilliseconds);
-        if (!_boonExpiry.TryGetValue(canonical, out DateTimeOffset current) || expires > current)
-            _boonExpiry[canonical] = expires;
+        DateTimeOffset now = record.ReceivedAt;
+        List<DateTimeOffset> stacks = LiveStacks(key, now);
+        if (IntensityBoons.Contains(canonical) || stacks.Count == 0)
+            stacks.Add(now.AddMilliseconds(record.DurationMilliseconds));
+        else
+            stacks[0] = (stacks[0] > now ? stacks[0] : now).AddMilliseconds(record.DurationMilliseconds);
+    }
+
+    // A boon was stripped or cleansed: take it off at once, and stop counting the time it no longer had.
+    private void RemoveBoon(NormalizedCombatEvent record)
+    {
+        string? canonical = Canonical(record);
+        if (canonical is null)
+            return;
+        var key = (record.Target!.Id, canonical);
+        DateTimeOffset now = record.ReceivedAt;
+        List<DateTimeOffset> stacks = LiveStacks(key, now);
+        if (stacks.Count == 0)
+            return;
+        long lostMs = 0;
+        if (record.StateChange == BuffRemoveAll)
+        {
+            lostMs = (long)stacks.Sum(x => (x - now).TotalMilliseconds);
+            stacks.Clear();
+        }
+        else if (IntensityBoons.Contains(canonical))
+        {
+            DateTimeOffset first = stacks.Min();
+            lostMs = (long)(first - now).TotalMilliseconds;
+            stacks.Remove(first);
+        }
+        else
+        {
+            long remaining = (long)(stacks[0] - now).TotalMilliseconds;
+            lostMs = record.DurationMilliseconds > 0 ? Math.Min(record.DurationMilliseconds, remaining) : remaining;
+            stacks[0] = stacks[0].AddMilliseconds(-lostMs);
+            if (stacks[0] <= now) stacks.Clear();
+        }
+        if (stacks.Count == 0) _liveBoons.Remove(key);
+        _boons[key] = Math.Max(0, _boons.GetValueOrDefault(key) - Math.Max(0, lostMs));
+    }
+
+    private static string? Canonical(NormalizedCombatEvent record) =>
+        BoonIds.TryGetValue(record.SkillId, out string? byId)
+            ? byId
+            : BoonNames.FirstOrDefault(x => x.Equals(record.SkillName, StringComparison.OrdinalIgnoreCase));
+
+    private List<DateTimeOffset> LiveStacks((ulong Agent, string Boon) key, DateTimeOffset now)
+    {
+        if (!_liveBoons.TryGetValue(key, out List<DateTimeOffset>? stacks))
+            _liveBoons[key] = stacks = new List<DateTimeOffset>();
+        stacks.RemoveAll(x => x <= now);
+        return stacks;
     }
 
     public IReadOnlySet<string> ActiveBoonsAt(DateTimeOffset now) =>
-        _boonExpiry.Where(pair => pair.Value > now).Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
+        _liveBoons.Where(pair => pair.Value.Any(x => x > now)).Select(pair => pair.Key.Boon).ToHashSet(StringComparer.Ordinal);
+
+    // Who has which boon right now: stacks for Might/Stability, seconds left for the rest.
+    public IReadOnlyList<LiveBoonStat> LiveBoonsAt(DateTimeOffset now) =>
+        _liveBoons
+            .Where(pair => pair.Value.Any(x => x > now))
+            .GroupBy(pair => pair.Key.Agent)
+            .Select(group =>
+            {
+                ActorIdentity identity = Identity(group.Key);
+                var values = new Dictionary<string, double>(StringComparer.Ordinal);
+                foreach (var pair in group)
+                {
+                    var up = pair.Value.Where(x => x > now).ToArray();
+                    values[pair.Key.Boon] = IntensityBoons.Contains(pair.Key.Boon)
+                        ? up.Length
+                        : Math.Round((up.Max() - now).TotalSeconds, 1);
+                }
+                return new LiveBoonStat(group.Key, identity.DisplayName, ProfessionFor(group.Key, identity), values);
+            })
+            .OrderBy(x => x.Player)
+            .ToArray();
 
     private void Touch(NormalizedCombatEvent record)
     {

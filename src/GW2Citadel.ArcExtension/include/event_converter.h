@@ -14,6 +14,8 @@ inline constexpr std::uint8_t CBTS_ENTERCOMBAT = 1;
 inline constexpr std::uint8_t CBTS_EXITCOMBAT = 2;
 inline constexpr std::uint8_t CBTS_SQCOMBATEND = 10;
 inline constexpr std::uint8_t CBTS_BUFFAPPLY = 69;
+inline constexpr std::uint8_t CBTS_BUFFREMOVE_SINGLE = 71;
+inline constexpr std::uint8_t CBTS_BUFFREMOVE_ALL = 72;
 
 enum class ConvertedEventKind : std::uint8_t {
     Agent,

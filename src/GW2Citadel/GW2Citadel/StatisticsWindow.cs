@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -71,10 +71,11 @@ public sealed class StatisticsWindow : Window
             ("HPS", "Hps"), ("Revives", "Revives")));
         _tabs.Items.Add(MakeTab(StatisticsTab.Boons, "BOONS", Boons,
             ("Player", "Player"), ("Profession", "Profession"),
-            ("Quick %", "Quickness"), ("Alac %", "Alacrity"), ("Might", "Might"),
-            ("Prot %", "Protection"), ("Fury %", "Fury"), ("Regen %", "Regeneration"),
-            ("Resol %", "Resolution"), ("Vigor %", "Vigor"), ("Stab", "Stability"),
-            ("Aegis %", "Aegis"), ("Swift %", "Swiftness"), ("Resist %", "Resistance")));
+            // Live: seconds left for each boon, stacks for Might and Stability.
+            ("Quick s", "Quickness"), ("Alac s", "Alacrity"), ("Might ×", "Might"),
+            ("Prot s", "Protection"), ("Fury s", "Fury"), ("Regen s", "Regeneration"),
+            ("Resol s", "Resolution"), ("Vigor s", "Vigor"), ("Stab ×", "Stability"),
+            ("Aegis s", "Aegis"), ("Swift s", "Swiftness"), ("Resist s", "Resistance")));
         _tabs.Items.Add(MakeTab(StatisticsTab.Npcs, "NPCS", Npcs,
             ("NPC", "Npc"), ("Target/Owner", "Target"), ("Type", "Type"),
             ("Damage taken", "DamageTaken")));

@@ -12,5 +12,5 @@ public sealed class BoonModule : IOverlayModule
 	public bool IsEnabled { get; set; } = true;
 
 	public IReadOnlyList<BoonRow> Render(OwnedStatisticsSnapshot snapshot) =>
-		StatisticsProjection.Boons(snapshot.Encounter);
+		StatisticsProjection.LiveBoons(snapshot.Encounter);
 }

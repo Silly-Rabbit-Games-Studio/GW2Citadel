@@ -65,6 +65,18 @@ bool PreservesBoonRecipientAndDuration() {
         converted->amount == 0;
 }
 
+bool BoonRemovalsKeepTheirKind() {
+    cbtevent all = Combat(1001, 2002, 1187, 0);
+    all.is_statechange = CBTS_BUFFREMOVE_ALL;
+    cbtevent single = Combat(1001, 2002, 740, 3'000);
+    single.is_statechange = CBTS_BUFFREMOVE_SINGLE;
+    const auto a = Convert(all, nullptr, nullptr, nullptr);
+    const auto s = Convert(single, nullptr, nullptr, nullptr);
+    return a.has_value() && a->kind == ConvertedEventKind::Boon && a->state_change == CBTS_BUFFREMOVE_ALL &&
+        a->target.event_agent == 2002 && a->duration_milliseconds == 0 &&
+        s.has_value() && s->state_change == CBTS_BUFFREMOVE_SINGLE && s->duration_milliseconds == 3'000;
+}
+
 bool BuffRemovalIsNeverDamage() {
     cbtevent removal = Combat(1001, 2002, 740, 6'000);
     removal.buff = 1;
@@ -276,6 +288,8 @@ int main() {
         return Fail("Negative callback amounts must remain unsupported rather than inferred as healing.");
     if (!PreservesBoonRecipientAndDuration())
         return Fail("Boon conversion must preserve its recipient and applied duration.");
+    if (!BoonRemovalsKeepTheirKind())
+        return Fail("Boon strips and cleanses must reach the app as Boon removals.");
     if (!BuffRemovalIsNeverDamage())
         return Fail("Buff removals must never be counted as damage.");
     if (!SkillIdAloneNeverCreatesHealing())

@@ -95,6 +95,22 @@ std::optional<ConvertedEvent> ConvertBoon(
     return result;
 }
 
+// A boon stripped or cleansed. Sent as a Boon event whose state_change says it is a removal;
+// duration_milliseconds is the removed duration (0 if arcDPS gives none).
+std::optional<ConvertedEvent> ConvertBoonRemoval(
+    const cbtevent& event,
+    const ag* source,
+    const ag* target,
+    const char* skill_name,
+    std::uint64_t callback_id,
+    std::uint64_t callback_revision) noexcept {
+    if (event.dst_agent == 0) return std::nullopt;
+    ConvertedEvent result = MakeBase(event, source, target, skill_name, callback_id, callback_revision);
+    result.kind = ConvertedEventKind::Boon;
+    result.duration_milliseconds = event.value > 0 ? event.value : 0;
+    return result;
+}
+
 ConvertedEvent MakeContext(
     ContextKind context,
     const cbtevent& event,
@@ -140,6 +156,9 @@ std::optional<ConvertedEvent> Convert(
         return MakeContext(ContextKind::SquadCombatEnd, event, source, callback_id, callback_revision);
     case CBTS_BUFFAPPLY:
         return ConvertBoon(event, source, target, skill_name, callback_id, callback_revision);
+    case CBTS_BUFFREMOVE_SINGLE:
+    case CBTS_BUFFREMOVE_ALL:
+        return ConvertBoonRemoval(event, source, target, skill_name, callback_id, callback_revision);
     default:
         return std::nullopt;
     }

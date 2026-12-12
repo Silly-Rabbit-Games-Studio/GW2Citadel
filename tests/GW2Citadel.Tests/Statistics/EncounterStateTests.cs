@@ -166,6 +166,36 @@ public sealed class EncounterStateTests
         Assert.True(BoonColumnPolicy.IsVisible("Quickness", new HashSet<string> { "Quickness" }));
     }
 
+    [Fact]
+    public void CharacterLeavesTheBoonListAsSoonAsTheirBoonsGo()
+    {
+        var state = new EncounterState();
+        var me = Actor(10, "Semimira", profession: 4, team: 1, self: true);
+        var mate = Actor(11, "Brightwing", profession: 2, team: 1);
+        state.Apply(BoonById(1187, 0, me, mate, 10_000));   // mate: Quickness 10 s
+        state.Apply(BoonById(740, 0, me, me, 8_000));       // me: 2 stacks of Might
+        state.Apply(BoonById(740, 0, me, me, 8_000));
+        state.Apply(BoonById(1187, 0, me, me, 10_000));     // me: Quickness 10 s
+
+        var before = state.LiveBoonsAt(ReceivedAt.AddSeconds(1));
+        Assert.Equal(2, before.Count);
+        Assert.Equal(2, before.Single(x => x.Player == "Semimira").Boons["Might"]);
+        Assert.Equal(9, before.Single(x => x.Player == "Brightwing").Boons["Quickness"]);
+
+        // An enemy strips the mate's Quickness: they drop off the list at once.
+        state.Apply(BoonRemoval(1187, me, mate, EncounterState.BuffRemoveAll));
+        var after = state.LiveBoonsAt(ReceivedAt.AddSeconds(1));
+        Assert.Equal("Semimira", Assert.Single(after).Player);
+
+        // One Might stack removed; when the rest run out I drop off too.
+        state.Apply(BoonRemoval(740, me, me, EncounterState.BuffRemoveSingle));
+        Assert.Equal(1, Assert.Single(state.LiveBoonsAt(ReceivedAt.AddSeconds(1))).Boons["Might"]);
+        Assert.Empty(state.LiveBoonsAt(ReceivedAt.AddSeconds(11)));
+    }
+
+    private static NormalizedCombatEvent BoonRemoval(uint skillId, NormalizedActor source, NormalizedActor target, byte stateChange) =>
+        new(NormalizedEventKind.Boon, "test", ReceivedAt, 0, source, target, skillId, StateChange: stateChange);
+
     private static NormalizedCombatEvent BoonById(uint skillId, long time, NormalizedActor source, NormalizedActor target, long duration) =>
         new(NormalizedEventKind.Boon, "test", ReceivedAt, time, source, target, skillId, DurationMilliseconds: duration);
 
