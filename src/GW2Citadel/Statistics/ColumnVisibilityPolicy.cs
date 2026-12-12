@@ -20,7 +20,9 @@ public static class ColumnVisibilityPolicy
         {
             [StatisticsTab.Combat] = Set("Player", "Profession", "Target", "Damage", "Dps"),
             [StatisticsTab.Healing] = Set("Player", "Target", "Profession", "Healing", "Hps"),
-            [StatisticsTab.Boons] = Set("Player", "Profession", "Quickness", "Alacrity", "Might", "Protection", "Fury", "Regeneration"),
+            // All 12 GW2 boons; profession is left for Detailed so the boons fit.
+            [StatisticsTab.Boons] = Set("Player", "Quickness", "Alacrity", "Might", "Protection", "Fury",
+                "Regeneration", "Resolution", "Vigor", "Stability", "Aegis", "Swiftness", "Resistance"),
             [StatisticsTab.Npcs] = Set("Npc", "Target", "Type", "DamageTaken"),
             [StatisticsTab.Siege] = Set("Npc", "Target", "Type", "DamageTaken"),
             [StatisticsTab.RealTime] = Set("Time", "Source", "Category", "Actor", "Target", "Summary")
