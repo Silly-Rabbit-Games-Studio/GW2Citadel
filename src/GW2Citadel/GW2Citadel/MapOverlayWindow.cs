@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
@@ -144,6 +144,14 @@ public sealed class MapOverlayWindow : Window
         toolbar.Children.Add(_eventsButton);
         toolbar.Children.Add(_viewButton);
         toolbar.Children.Add(layersButton);
+        var zoomIn = SmallButton("+");
+        zoomIn.ToolTip = "Zoom in (or scroll the mouse wheel over the map)";
+        zoomIn.Click += (_, _) => ZoomBy(1);
+        var zoomOut = SmallButton("−");
+        zoomOut.ToolTip = "Zoom out (zooming out far enough shows the whole map)";
+        zoomOut.Click += (_, _) => ZoomBy(-1);
+        toolbar.Children.Add(zoomIn);
+        toolbar.Children.Add(zoomOut);
         _visibleMarkerStatus.VerticalAlignment = VerticalAlignment.Center;
         toolbar.Children.Add(_visibleMarkerStatus);
 
@@ -254,15 +262,11 @@ public sealed class MapOverlayWindow : Window
                 RenderVisibleMarkers();
             }
         };
+        // A transparent background lets the mouse wheel zoom anywhere over the map, not only over drawn pixels.
+        _mapLayer.Background = Brushes.Transparent;
         _mapLayer.MouseWheel += (_, e) =>
         {
-            _userChoseView = true;
-            CancelRender();
-            int zoom = _lastMarkerView?.Zoom ?? _zoom;
-            _controls = _controls with { ViewMode = MapViewMode.Local };
-            _viewButton.Content = "MAP: LOCAL";
-            _zoom = Math.Clamp(zoom + Math.Sign(e.Delta), 0, MaximumLocalZoom());
-            _lastRenderedZoom = -1;
+            ZoomBy(Math.Sign(e.Delta));
             e.Handled = true;
         };
         MouseLeftButtonDown += (_, e) =>
@@ -588,6 +592,32 @@ public sealed class MapOverlayWindow : Window
         _east.HorizontalAlignment = HorizontalAlignment.Right; _east.VerticalAlignment = VerticalAlignment.Center;
         _west.HorizontalAlignment = HorizontalAlignment.Left; _west.VerticalAlignment = VerticalAlignment.Center;
     }
+
+    // Zoom in or out on any map, WvW included. Zooming in from the whole-map view follows the player;
+    // zooming out past the whole-map zoom goes back to the whole-map view.
+    public void ZoomBy(int step)
+    {
+        if (step == 0) return;
+        int current = _lastMarkerView?.Zoom ?? _zoom;
+        bool overview = _controls.ViewMode != MapViewMode.Local;
+        if (overview) _overviewZoom = current;
+        if (overview && step < 0) return;
+        int target = Math.Clamp(current + step, 0, MaximumLocalZoom());
+        if (!overview && step < 0 && _overviewZoom is int fit && target < fit)
+        {
+            ApplyControls(_controls with { ViewMode = _lastMarkerView?.Mode == MapMode.Wvw ? MapViewMode.Zone : MapViewMode.World });
+            return;
+        }
+        if (!overview && target == current) return;
+        _userChoseView = true;
+        CancelRender();
+        _controls = _controls with { ViewMode = MapViewMode.Local };
+        _viewButton.Content = "MAP: LOCAL";
+        _zoom = target;
+        _lastRenderedZoom = -1;
+    }
+
+    private int? _overviewZoom;
 
     private int MaximumLocalZoom() => MinimapLayout.MaximumZoomFor(_metadata?.ContinentId ?? 1);
 
