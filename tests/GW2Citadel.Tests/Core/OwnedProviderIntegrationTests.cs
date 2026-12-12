@@ -39,7 +39,8 @@ public sealed class OwnedProviderIntegrationTests
         Assert.Equal(4, snapshot.RealTime.Count);
         Assert.Single(new CombatModule().Render(snapshot));
         Assert.Single(new HealingModule().Render(snapshot));
-        Assert.Single(new BoonModule().Render(snapshot));
+        // The BOONS tab is a live list; this 1-second boon from a fixed past date has run out.
+        Assert.Empty(new BoonModule().Render(snapshot));
 
         provider.Reset(ReceivedAt.AddSeconds(5));
 
