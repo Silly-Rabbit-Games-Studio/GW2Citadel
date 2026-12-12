@@ -22,6 +22,7 @@ namespace {
 constexpr std::uint8_t kProtocolVersion = 2;
 constexpr std::size_t kFrameHeaderBytes = 18;
 constexpr std::size_t kQueueCapacity = 256;
+constexpr std::size_t kRosterCapacity = 80;
 
 struct SecurityDescriptor final {
     PSECURITY_DESCRIPTOR value{nullptr};
@@ -266,6 +267,26 @@ struct CitadelPipeServer::Impl final {
     std::size_t count{0};
     std::mutex write_mutex;
     std::uint64_t sequence{0};
+    // The current party/squad (arcDPS agent additions), kept while the app is not connected and
+    // sent first on every connection, so a Citadel opened after joining a squad still knows it.
+    std::mutex roster_mutex;
+    std::array<CitadelEvent, kRosterCapacity> roster{};
+    std::size_t roster_count{0};
+
+    void Remember(const CitadelEvent& event) noexcept {
+        if (event.kind != ConvertedEventKind::Agent ||
+            (event.agent_change != AgentChangeKind::Addition && event.agent_change != AgentChangeKind::Removal)) return;
+        std::lock_guard lock(roster_mutex);
+        std::size_t i = 0;
+        while (i < roster_count && roster[i].source.callback_agent != event.source.callback_agent) ++i;
+        if (event.agent_change == AgentChangeKind::Removal) {
+            if (i < roster_count) { roster[i] = roster[roster_count - 1]; --roster_count; }
+        } else if (i < roster_count) {
+            roster[i] = event;
+        } else if (roster_count < roster.size()) {
+            roster[roster_count++] = event;
+        }
+    }
 
     bool WriteNonce() noexcept {
         try {
@@ -361,6 +382,21 @@ struct CitadelPipeServer::Impl final {
         const std::vector<std::uint8_t> version(extension_version.begin(), extension_version.end());
         if (version.empty() || !WriteFrame(pipe, CombatPipeMessageKind::Hello, version)) return;
         connected.store(true, std::memory_order_release);
+
+        std::array<CitadelEvent, kRosterCapacity> members{};
+        std::size_t member_count = 0;
+        {
+            std::lock_guard lock(roster_mutex);
+            member_count = roster_count;
+            std::copy_n(roster.begin(), roster_count, members.begin());
+        }
+        for (std::size_t i = 0; i < member_count; ++i) {
+            if (!WriteFrame(pipe, CombatPipeMessageKind::Agent, SerializeEvent(members[i]))) {
+                connected.store(false, std::memory_order_release);
+                ClearQueue();
+                return;
+            }
+        }
 
         while (running.load(std::memory_order_acquire)) {
             CitadelEvent event{};
@@ -528,6 +564,7 @@ void CitadelPipeServer::Stop() noexcept {
 }
 
 bool CitadelPipeServer::Enqueue(const CitadelEvent& event) noexcept {
+    impl_->Remember(event);
     if (!impl_->running.load(std::memory_order_acquire) ||
         !impl_->connected.load(std::memory_order_acquire)) return false;
     std::unique_lock lock(impl_->queue_mutex, std::try_to_lock);

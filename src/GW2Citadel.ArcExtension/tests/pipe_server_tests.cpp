@@ -406,6 +406,50 @@ bool DisconnectedSessionEventsAreNotReplayedAfterReconnect() {
     return disconnected_rejected && only_current_session;
 }
 
+bool SquadRosterIsSentWhenTheAppConnectsLate() {
+    const std::wstring stem = UniqueStem() + L".roster";
+    const std::wstring nonce_path =
+        (std::filesystem::temp_directory_path() / (stem + L".nonce")).wstring();
+    CitadelPipeServer server(stem, nonce_path, "test-4.0");
+    if (!server.Start()) return false;
+    std::vector<std::uint8_t> nonce;
+    if (!ReadNonce(nonce_path, nonce)) { server.Stop(); return false; }
+
+    // Squad changes arrive before the app is open.
+    CitadelEvent stays{};
+    stays.kind = ConvertedEventKind::Agent;
+    stays.agent_change = AgentChangeKind::Addition;
+    stays.source.callback_agent = 501;
+    CitadelEvent left = stays;
+    left.source.callback_agent = 502;
+    CitadelEvent leaves = left;
+    leaves.agent_change = AgentChangeKind::Removal;
+    server.Enqueue(stays);
+    server.Enqueue(left);
+    server.Enqueue(leaves);
+
+    HANDLE client = Connect(stem);
+    if (client == INVALID_HANDLE_VALUE ||
+        !WriteMessage(client, Frame(2, CombatPipeMessageKind::Hello, nonce)) ||
+        ReadMessage(client).empty() || !WaitForConnectionState(server, true)) {
+        if (client != INVALID_HANDLE_VALUE) CloseHandle(client);
+        server.Stop();
+        return false;
+    }
+    const auto roster = ReadMessage(client);
+    CitadelEvent live{};
+    live.kind = ConvertedEventKind::Damage;
+    live.amount = 333;
+    const bool enqueued = EnqueueWithin(server, live);
+    const auto next = enqueued ? ReadMessage(client) : std::vector<std::uint8_t>{};
+    CloseHandle(client);
+    server.Stop();
+    // Only the member still in the squad is replayed; then live events follow.
+    return roster.size() >= 6 &&
+        roster[5] == static_cast<std::uint8_t>(CombatPipeMessageKind::Agent) &&
+        EventAmount(next) == 333;
+}
+
 bool PerAgentExitDoesNotResetButSquadEndDoes() {
     const std::wstring stem = UniqueStem() + L".reset";
     const std::wstring nonce_path =
@@ -544,6 +588,8 @@ void CitadelPipeTestPause(PipeServerTestPausePoint point) noexcept {
 int main() {
     if (!DisconnectedSessionEventsAreNotReplayedAfterReconnect())
         return Fail("Disconnected-session events must not replay after reconnect.");
+    if (!SquadRosterIsSentWhenTheAppConnectsLate())
+        return Fail("The squad roster must be sent to an app that connects after the squad formed.");
     if (!PerAgentExitDoesNotResetButSquadEndDoes())
         return Fail("Per-agent ExitCombat must not reset the encounter; SquadCombatEnd must.");
     if (!StopWaitsForPendingConnectCancellationCompletion())

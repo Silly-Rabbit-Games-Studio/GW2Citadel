@@ -31,6 +31,12 @@ public sealed class EncounterState
     // Boons up right now: per character and boon, when each stack runs out.
     // Might and Stability stack in intensity (parallel stacks); the others queue their duration.
     private readonly Dictionary<(ulong Agent, string Boon), List<DateTimeOffset>> _liveBoons = new();
+    // Your party/squad, as arcDPS reports it (agent additions). Kept across fights; someone who
+    // leaves stays on the meters until the fight they were in is reset.
+    private readonly HashSet<ulong> _squad = new();
+    private readonly HashSet<ulong> _leftSquad = new();
+    private const byte AgentRemoval = 2;
+    private const byte AgentTargetChange = 3;
     private static readonly HashSet<string> IntensityBoons = new(StringComparer.Ordinal) { "Might", "Stability" };
     public const byte BuffRemoveSingle = 71;
     public const byte BuffRemoveAll = 72;
@@ -54,6 +60,11 @@ public sealed class EncounterState
 
         Register(record.Actor);
         Register(record.Target);
+        if (record.Kind == NormalizedEventKind.Agent && record.Actor is { Id: not 0 } member)
+        {
+            if (record.AgentChangeKind == AgentRemoval) _leftSquad.Add(member.Id);
+            else if (record.AgentChangeKind != AgentTargetChange) { _squad.Add(member.Id); _leftSquad.Remove(member.Id); }
+        }
 
         switch (record.Kind)
         {
@@ -80,6 +91,8 @@ public sealed class EncounterState
 
     public void Reset(DateTimeOffset at)
     {
+        _squad.ExceptWith(_leftSquad);
+        _leftSquad.Clear();
         _observations.Clear();
         _identities.Clear();
         _instances.Clear();
@@ -122,6 +135,7 @@ public sealed class EncounterState
             .OrderByDescending(x => x.Damage)
             .ToArray();
         var healing = _healing
+            .Where(pair => pair.Key.Healer == 0 || IsInYourSquad(DamageOwner(pair.Key.Healer)))
             .Select(pair =>
             {
                 // Healer 0 = an older add-on that only reports the local player's own heals.
@@ -138,7 +152,7 @@ public sealed class EncounterState
             })
             .OrderByDescending(x => x.Healing)
             .ToArray();
-        var boonAgents = _boons.Keys.Select(x => x.Agent).Distinct().ToArray();
+        var boonAgents = _boons.Keys.Select(x => x.Agent).Distinct().Where(IsInYourSquad).ToArray();
         var boons = boonAgents.Select(id =>
         {
             ActorIdentity identity = Identity(id);
@@ -286,7 +300,7 @@ public sealed class EncounterState
     // Who has which boon right now: stacks for Might/Stability, seconds left for the rest.
     public IReadOnlyList<LiveBoonStat> LiveBoonsAt(DateTimeOffset now) =>
         _liveBoons
-            .Where(pair => pair.Value.Any(x => x > now))
+            .Where(pair => pair.Value.Any(x => x > now) && IsInYourSquad(pair.Key.Agent))
             .GroupBy(pair => pair.Key.Agent)
             .Select(group =>
             {
@@ -372,13 +386,16 @@ public sealed class EncounterState
     private ulong DamageOwner(ulong id) =>
         OwnerOf(id, Identity(id)) is { } owner ? owner.AgentId : id;
 
+    // The meters list you, your party/squad and enemy players. Other players on your side who aren't
+    // in your party/squad (and their summons) are left out, like arcDPS.
     private bool IsListedOnDamageMeter(ulong id)
     {
         ActorIdentity identity = Identity(id);
-        // An allied summon whose owner arcDPS hasn't linked yet keeps its own row rather than vanishing.
-        return identity.Kind is ActorKind.Player or ActorKind.Enemy ||
-            (identity.Kind is ActorKind.Pet or ActorKind.Siege && identity.IsFriendly && OwnerOf(id, identity) is null);
+        return identity.Kind == ActorKind.Enemy || IsInYourSquad(id);
     }
+
+    private bool IsInYourSquad(ulong id) =>
+        _squad.Contains(id) || (_observations.TryGetValue(id, out NormalizedActor? actor) && actor.IsSelf);
 
     private string ProfessionFor(ulong id, ActorIdentity identity) =>
         OwnerOf(id, identity) is { } owner ? $"NPC Pet/Summon - {owner.Profession}" : identity.Profession;

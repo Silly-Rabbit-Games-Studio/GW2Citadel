@@ -95,7 +95,7 @@ public sealed class OwnedProviderIntegrationTests
             await WriteEnvelopeAsync(pipe, CombatMessageKind.CombatEvent,
                 EventPayload(convertedKind: 1, amount: 100, skillName: "Strike"), 1);
             await WriteEnvelopeAsync(pipe, CombatMessageKind.CombatEvent,
-                EventPayload(convertedKind: 2, duration: 1_000, skillName: "Quickness"), 2);
+                EventPayload(convertedKind: 2, duration: 1_000, skillName: "Quickness", targetSelf: true), 2);
             await populated.Task.WaitAsync(TimeSpan.FromSeconds(2));
             Volatile.Write(ref perAgentExitSent, 1);
             await WriteEnvelopeAsync(pipe, CombatMessageKind.CombatEvent,
@@ -325,7 +325,8 @@ public sealed class OwnedProviderIntegrationTests
         long duration = 0,
         string skillName = "",
         byte contextKind = 0,
-        byte stateChange = 0)
+        byte stateChange = 0,
+        bool targetSelf = false)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -343,7 +344,8 @@ public sealed class OwnedProviderIntegrationTests
         writer.Write((ulong)2);
         writer.Write((ulong)1);
         WriteActor(writer, 11, "Semimira", profession: 4, team: 1, self: true);
-        WriteActor(writer, 21, "Veteran Wolf");
+        if (targetSelf) WriteActor(writer, 11, "Semimira", profession: 4, team: 1, self: true);
+        else WriteActor(writer, 21, "Veteran Wolf");
         WriteString(writer, skillName);
         return stream.ToArray();
     }
